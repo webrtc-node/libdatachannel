@@ -245,7 +245,7 @@ void IceTransport::setRemoteDescription(const Description &description) {
 	if (mRole == description.role())
 		throw std::invalid_argument("Incompatible roles with remote description");
 
-	mMid = description.bundleMid();
+	setMid(description.bundleMid());
 	if (juice_set_remote_description(mAgent.get(),
 	                                 description.generateApplicationSdp("\r\n").c_str()) < 0)
 		throw std::invalid_argument("Invalid ICE settings from remote SDP");
@@ -263,15 +263,16 @@ void IceTransport::gatherLocalCandidates(string mid, std::vector<IceServer> addi
 	std::unique_lock lock(mConfigurationMutex);
 	if (mGatheringState != GatheringState::New)
 		return;
-	mMid = std::move(mid);
+	setMid(std::move(mid));
 
 	std::shuffle(additionalIceServers.begin(), additionalIceServers.end(), utils::random_engine());
 	for (const auto &server : additionalIceServers)
 		addIceServer(server);
 
 	// Change state now as candidates calls can be synchronous
-	changeGatheringState(GatheringState::InProgress);
+	mGatheringState.store(GatheringState::InProgress);
 	lock.unlock();
+	mGatheringStateChangeCallback(GatheringState::InProgress);
 
 	if (juice_gather_candidates(mAgent.get()) < 0) {
 		throw std::runtime_error("Failed to gather local ICE candidates");
@@ -300,12 +301,13 @@ bool IceTransport::getSelectedCandidatePair(Candidate *local, Candidate *remote)
 	char sdpRemote[JUICE_MAX_CANDIDATE_SDP_STRING_LEN];
 	if (juice_get_selected_candidates(mAgent.get(), sdpLocal, JUICE_MAX_CANDIDATE_SDP_STRING_LEN,
 	                                  sdpRemote, JUICE_MAX_CANDIDATE_SDP_STRING_LEN) == 0) {
+		const auto mid = snapshotMid();
 		if (local) {
-			*local = Candidate(sdpLocal, mMid);
+			*local = Candidate(sdpLocal, mid);
 			local->resolve(Candidate::ResolveMode::Simple);
 		}
 		if (remote) {
-			*remote = Candidate(sdpRemote, mMid);
+			*remote = Candidate(sdpRemote, mid);
 			remote->resolve(Candidate::ResolveMode::Simple);
 		}
 		return true;
@@ -355,7 +357,7 @@ void IceTransport::processStateChange(unsigned int state) {
 }
 
 void IceTransport::processCandidate(const string &candidate) {
-	mCandidateCallback(Candidate(candidate, mMid));
+	mCandidateCallback(Candidate(candidate, snapshotMid()));
 }
 
 void IceTransport::processGatheringDone() { changeGatheringState(GatheringState::Complete); }
@@ -377,8 +379,9 @@ void IceTransport::IceUpdateCallback(juice_agent_t *, const juice_ice_update_t *
 		update.localUfrag = info->local_ufrag;
 		update.remoteUfrag = info->remote_ufrag;
 		if (info->local && info->remote) {
-			update.local.emplace(info->local, iceTransport->mMid);
-			update.remote.emplace(info->remote, iceTransport->mMid);
+			const auto mid = iceTransport->snapshotMid();
+			update.local.emplace(info->local, mid);
+			update.remote.emplace(info->remote, mid);
 			update.local->resolve(Candidate::ResolveMode::Simple);
 			update.remote->resolve(Candidate::ResolveMode::Simple);
 		}

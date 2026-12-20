@@ -87,6 +87,15 @@ private:
 #if !USE_NICE
 	unique_ptr<juice_agent_t, void (*)(juice_agent_t *)> mAgent;
 	std::mutex mConfigurationMutex;
+	std::mutex mMidMutex;
+	string snapshotMid() {
+		std::lock_guard lock(mMidMutex);
+		return mMid;
+	}
+	void setMid(string mid) {
+		std::lock_guard lock(mMidMutex);
+		mMid = std::move(mid);
+	}
 	TransportPolicy mPolicy = TransportPolicy::All;
 	int mTurnServersAdded = 0;
 
