@@ -61,6 +61,13 @@ public:
 		Closed = RTC_ICE_CLOSED
 	};
 
+	struct IceUpdate {
+		IceState state;
+		optional<Candidate> local, remote;
+		string localUfrag, remoteUfrag;
+		bool controlling;
+	};
+
 	enum class GatheringState : int {
 		New = RTC_GATHERING_NEW,
 		InProgress = RTC_GATHERING_INPROGRESS,
@@ -121,6 +128,7 @@ public:
 	void onLocalCandidate(std::function<void(Candidate candidate)> callback);
 	void onStateChange(std::function<void(State state)> callback);
 	void onIceStateChange(std::function<void(IceState state)> callback);
+	void onIceUpdate(std::function<void(IceUpdate)> callback);
 	void onGatheringStateChange(std::function<void(GatheringState state)> callback);
 	void onSignalingStateChange(std::function<void(SignalingState state)> callback);
 

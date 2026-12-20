@@ -15,6 +15,7 @@
 #include "description.hpp"
 #include "global.hpp"
 #include "transport.hpp"
+#include "rtc/peerconnection.hpp"
 
 #if !USE_NICE
 #include <juice/juice.h>
@@ -43,6 +44,7 @@ public:
 	             state_callback stateChangeCallback,
 	             gathering_state_callback gatheringStateChangeCallback);
 	~IceTransport();
+	std::function<void(rtc::PeerConnection::IceUpdate)> onIceUpdate;
 
 	Description::Role role() const;
 	GatheringState gatheringState() const;
@@ -88,7 +90,7 @@ private:
 	TransportPolicy mPolicy = TransportPolicy::All;
 	int mTurnServersAdded = 0;
 
-	static void StateChangeCallback(juice_agent_t *agent, juice_state_t state, void *user_ptr);
+	static void IceUpdateCallback(juice_agent_t *, const juice_ice_update_t *, void *);
 	static void CandidateCallback(juice_agent_t *agent, const char *sdp, void *user_ptr);
 	static void GatheringDoneCallback(juice_agent_t *agent, void *user_ptr);
 	static void RecvCallback(juice_agent_t *agent, const char *data, size_t size, void *user_ptr);

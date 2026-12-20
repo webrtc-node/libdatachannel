@@ -391,6 +391,10 @@ void PeerConnection::onStateChange(std::function<void(State state)> callback) {
 	impl()->stateChangeCallback = callback;
 }
 
+void PeerConnection::onIceUpdate(std::function<void(IceUpdate)> callback) {
+	impl()->iceUpdateCallback = std::move(callback);
+}
+
 void PeerConnection::onIceStateChange(std::function<void(IceState state)> callback) {
 	impl()->iceStateChangeCallback = callback;
 }

@@ -211,6 +211,11 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 				    });
 		    });
 
+		transport->onIceUpdate = [weak = weak_from_this()](rtc::PeerConnection::IceUpdate update) {
+			if (auto self = weak.lock())
+				self->mProcessor.enqueue(&PeerConnection::trigger<rtc::PeerConnection::IceUpdate>,
+				                         self, &self->iceUpdateCallback, std::move(update));
+		};
 		return emplaceTransport(this, &mIceTransport, std::move(transport));
 
 	} catch (const std::exception &e) {
@@ -1452,6 +1457,7 @@ void PeerConnection::resetCallbacks() {
 	localCandidateCallback = nullptr;
 	stateChangeCallback = nullptr;
 	iceStateChangeCallback = nullptr;
+	iceUpdateCallback = nullptr;
 	gatheringStateChangeCallback = nullptr;
 	signalingStateChangeCallback = nullptr;
 	trackCallback = nullptr;

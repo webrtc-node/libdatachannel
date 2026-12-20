@@ -85,7 +85,6 @@ IceTransport::IceTransport(const Configuration &config, candidate_callback candi
 	juice_set_log_level(level);
 
 	juice_config_t jconfig = {};
-	jconfig.cb_state_changed = IceTransport::StateChangeCallback;
 	jconfig.cb_candidate = IceTransport::CandidateCallback;
 	jconfig.cb_gathering_done = IceTransport::GatheringDoneCallback;
 	jconfig.cb_recv = IceTransport::RecvCallback;
@@ -114,6 +113,8 @@ IceTransport::IceTransport(const Configuration &config, candidate_callback candi
 	mAgent = decltype(mAgent)(juice_create(&jconfig), juice_destroy);
 	if (!mAgent)
 		throw std::runtime_error("Failed to create the ICE agent");
+	if (juice_set_ice_update_callback(mAgent.get(), IceTransport::IceUpdateCallback) != 0)
+		throw std::runtime_error("Failed to register ICE updates");
 
 	// ICE-TCP
 	juice_set_ice_tcp_mode(mAgent.get(), config.enableIceTcp ? JUICE_ICE_TCP_MODE_ACTIVE
@@ -359,10 +360,35 @@ void IceTransport::processCandidate(const string &candidate) {
 
 void IceTransport::processGatheringDone() { changeGatheringState(GatheringState::Complete); }
 
-void IceTransport::StateChangeCallback(juice_agent_t *, juice_state_t state, void *user_ptr) {
+void IceTransport::IceUpdateCallback(juice_agent_t *, const juice_ice_update_t *info, void *user_ptr) {
 	auto iceTransport = static_cast<rtc::impl::IceTransport *>(user_ptr);
+	using IceState = rtc::PeerConnection::IceState;
 	try {
-		iceTransport->processStateChange(static_cast<unsigned int>(state));
+		rtc::PeerConnection::IceUpdate update{};
+		switch (info->state) {
+		case JUICE_STATE_CONNECTING: update.state = IceState::Checking; break;
+		case JUICE_STATE_CONNECTED: update.state = IceState::Connected; break;
+		case JUICE_STATE_COMPLETED: update.state = IceState::Completed; break;
+		case JUICE_STATE_FAILED: update.state = IceState::Failed; break;
+		case JUICE_STATE_DISCONNECTED: update.state = IceState::Disconnected; break;
+		default: return;
+		}
+		update.controlling = info->controlling != 0;
+		update.localUfrag = info->local_ufrag;
+		update.remoteUfrag = info->remote_ufrag;
+		if (info->local && info->remote) {
+			update.local.emplace(info->local, iceTransport->mMid);
+			update.remote.emplace(info->remote, iceTransport->mMid);
+			update.local->resolve(Candidate::ResolveMode::Simple);
+			update.remote->resolve(Candidate::ResolveMode::Simple);
+		}
+		if (iceTransport->onIceUpdate)
+			iceTransport->onIceUpdate(std::move(update));
+	} catch (const std::exception &e) {
+		PLOG_WARNING << e.what();
+	}
+	try {
+		iceTransport->processStateChange(static_cast<unsigned int>(info->state));
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
 	}
