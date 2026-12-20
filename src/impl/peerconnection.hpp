@@ -115,6 +115,7 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 	}
 
 	const Configuration config;
+	std::atomic<TransportPolicy> iceTransportPolicy{config.iceTransportPolicy};
 	std::atomic<State> state = State::New;
 	std::atomic<IceState> iceState = IceState::New;
 	std::atomic<GatheringState> gatheringState = GatheringState::New;

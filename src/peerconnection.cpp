@@ -170,6 +170,22 @@ void PeerConnection::setLocalDescription(Description::Type type, LocalDescriptio
 	}
 }
 
+bool PeerConnection::setIceConfiguration(TransportPolicy policy, std::vector<IceServer> servers) {
+#if USE_NICE
+	throw std::logic_error("Changing ICE configuration requires libjuice");
+#else
+	std::unique_lock signalingLock(impl()->signalingMutex);
+	if (impl()->gatheringState != GatheringState::New)
+		return false;
+	auto ice = impl()->initIceTransport();
+	if (!ice)
+		throw std::logic_error("Peer connection is closed");
+	ice->setIceConfiguration(policy, std::move(servers));
+	impl()->iceTransportPolicy = policy;
+	return true;
+#endif
+}
+
 void PeerConnection::gatherLocalCandidates(std::vector<IceServer> additionalIceServers) {
 	auto iceTransport = impl()->getIceTransport();
 	if (!iceTransport || !localDescription())

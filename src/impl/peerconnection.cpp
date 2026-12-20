@@ -1116,7 +1116,7 @@ void PeerConnection::processLocalCandidate(Candidate candidate) {
 	if (!mLocalDescription)
 		throw std::logic_error("Got a local candidate without local description");
 
-	if (config.iceTransportPolicy == TransportPolicy::Relay &&
+	if (iceTransportPolicy == TransportPolicy::Relay &&
 	    candidate.type() != Candidate::Type::Relayed) {
 		PLOG_VERBOSE << "Not issuing local candidate because of transport policy: " << candidate;
 		return;

@@ -98,22 +98,6 @@ IceTransport::IceTransport(const Configuration &config, candidate_callback candi
 		jconfig.concurrency_mode = JUICE_CONCURRENCY_MODE_POLL;
 	}
 
-	// Randomize servers order
-	std::vector<IceServer> servers = config.iceServers;
-	std::shuffle(servers.begin(), servers.end(), utils::random_engine());
-
-	// Pick a STUN server
-	for (auto &server : servers) {
-		if (!server.hostname.empty() && server.type == IceServer::Type::Stun) {
-			if (server.port == 0)
-				server.port = 3478; // STUN UDP port
-			PLOG_INFO << "Using STUN server \"" << server.hostname << ":" << server.port << "\"";
-			jconfig.stun_server_host = server.hostname.c_str();
-			jconfig.stun_server_port = server.port;
-			break;
-		}
-	}
-
 	// Bind address
 	if (config.bindAddress) {
 		jconfig.bind_address = config.bindAddress->c_str();
@@ -135,10 +119,50 @@ IceTransport::IceTransport(const Configuration &config, candidate_callback candi
 	juice_set_ice_tcp_mode(mAgent.get(), config.enableIceTcp ? JUICE_ICE_TCP_MODE_ACTIVE
 	                                                         : JUICE_ICE_TCP_MODE_NONE);
 
-	// Add TURN servers
-	for (const auto &server : servers)
-		if (!server.hostname.empty() && server.type != IceServer::Type::Stun)
-			addIceServer(server);
+	setIceConfiguration(config.iceTransportPolicy, config.iceServers);
+}
+
+void IceTransport::setIceConfiguration(TransportPolicy policy, std::vector<IceServer> servers) {
+	std::lock_guard lock(mConfigurationMutex);
+	if (mGatheringState != GatheringState::New)
+		throw std::logic_error("ICE gathering has started");
+
+	std::shuffle(servers.begin(), servers.end(), utils::random_engine());
+	juice_config_t next = {};
+	juice_turn_server_t turn[MAX_TURN_SERVERS_COUNT] = {};
+	next.turn_servers = turn;
+	for (const auto &server : servers) {
+		if (server.hostname.empty())
+			continue;
+		if (server.type == IceServer::Type::Stun) {
+			if (!next.stun_server_host) {
+				next.stun_server_host = server.hostname.c_str();
+				next.stun_server_port = server.port ? server.port : 3478;
+			}
+		} else if (server.relayType != IceServer::RelayType::TurnUdp) {
+			PLOG_WARNING << "TURN transports TCP and TLS are not supported with libjuice";
+		} else if (next.turn_servers_count < MAX_TURN_SERVERS_COUNT) {
+			auto &entry = turn[next.turn_servers_count++];
+			entry.host = server.hostname.c_str();
+			entry.port = server.port ? server.port : 3478;
+			entry.username = server.username.c_str();
+			entry.password = server.password.c_str();
+		}
+	}
+	auto applyPolicy = [&](TransportPolicy value) {
+		return juice_set_ice_transport_policy(mAgent.get(), value == TransportPolicy::Relay
+		                                                       ? JUICE_ICE_TRANSPORT_POLICY_RELAY
+		                                                       : JUICE_ICE_TRANSPORT_POLICY_ALL);
+	};
+	if (policy != mPolicy && applyPolicy(policy) != JUICE_ERR_SUCCESS)
+		throw std::runtime_error("Unable to update ICE policy");
+	if (juice_set_ice_servers(mAgent.get(), &next) != JUICE_ERR_SUCCESS) {
+		if (policy != mPolicy)
+			applyPolicy(mPolicy);
+		throw std::runtime_error("Unable to update ICE servers");
+	}
+	mPolicy = policy;
+	mTurnServersAdded = next.turn_servers_count;
 }
 
 void IceTransport::setIceAttributes(string uFrag, string pwd) {
@@ -235,6 +259,9 @@ bool IceTransport::addRemoteCandidate(const Candidate &candidate) {
 }
 
 void IceTransport::gatherLocalCandidates(string mid, std::vector<IceServer> additionalIceServers) {
+	std::unique_lock lock(mConfigurationMutex);
+	if (mGatheringState != GatheringState::New)
+		return;
 	mMid = std::move(mid);
 
 	std::shuffle(additionalIceServers.begin(), additionalIceServers.end(), utils::random_engine());
@@ -243,6 +270,7 @@ void IceTransport::gatherLocalCandidates(string mid, std::vector<IceServer> addi
 
 	// Change state now as candidates calls can be synchronous
 	changeGatheringState(GatheringState::InProgress);
+	lock.unlock();
 
 	if (juice_gather_candidates(mAgent.get()) < 0) {
 		throw std::runtime_error("Failed to gather local ICE candidates");

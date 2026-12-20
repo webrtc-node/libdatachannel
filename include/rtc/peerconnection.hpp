@@ -98,6 +98,8 @@ public:
 
 	void setLocalDescription(Description::Type type = Description::Type::Unspec, LocalDescriptionInit init = {});
 	void gatherLocalCandidates(std::vector<IceServer> additionalIceServers = {});
+	// Configure the first gathering phase. Returns false once gathering has begun.
+	bool setIceConfiguration(TransportPolicy policy, std::vector<IceServer> servers);
 	void setRemoteDescription(Description description);
 	void addRemoteCandidate(Candidate candidate);
 
