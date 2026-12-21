@@ -279,8 +279,25 @@ void PeerConnection::setRemoteDescription(Description description) {
 	}
 	}
 
-	// Candidates will be added at the end, extract them for now
+	// Keep asynchronous lookups and subsequent candidates on the trickle path.
 	auto remoteCandidates = description.extractCandidates();
+
+#if !USE_NICE
+	// An early check can arrive while the answer is in transit. Supply the
+	// initial answer's numeric endpoints and credentials to libjuice together,
+	// before it unfreezes any peer-reflexive pairs learned from those checks.
+	if (description.type() == Description::Type::Answer && !impl()->remoteDescription()) {
+		std::vector<Candidate> deferred;
+		for (auto &candidate : remoteCandidates) {
+			if (candidate.transportType() == Candidate::TransportType::Udp &&
+			    candidate.resolve(Candidate::ResolveMode::Simple))
+				description.addCandidate(std::move(candidate));
+			else
+				deferred.emplace_back(std::move(candidate));
+		}
+		remoteCandidates = std::move(deferred);
+	}
+#endif
 
 	auto iceTransport = impl()->initIceTransport();
 	if (!iceTransport)
