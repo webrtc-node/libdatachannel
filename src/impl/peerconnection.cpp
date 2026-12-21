@@ -1136,6 +1136,18 @@ void PeerConnection::processLocalCandidate(Candidate candidate) {
 	                   &localCandidateCallback, std::move(candidate));
 }
 
+void PeerConnection::rollbackInitialRemoteDescription() {
+#if !USE_NICE
+	if (localDescription() || gatheringState != GatheringState::New)
+		return;
+	auto ice = getIceTransport();
+	if (ice && ice->clearRemoteDescription()) {
+		std::lock_guard lock(mRemoteDescriptionMutex);
+		mRemoteDescription.reset();
+	}
+#endif
+}
+
 void PeerConnection::processRemoteDescription(Description description) {
 	// Create tracks from remote description
 	for (int i = 0; i < description.mediaCount(); ++i) {

@@ -54,6 +54,7 @@ public:
 	void gatherLocalCandidates(string mid, std::vector<IceServer> additionalIceServers = {});
 	void setIceAttributes(string uFrag, string pwd);
 #if !USE_NICE
+	bool clearRemoteDescription();
 	void setIceConfiguration(TransportPolicy policy, std::vector<IceServer> servers);
 #endif
 

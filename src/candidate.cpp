@@ -200,6 +200,10 @@ Candidate::Type Candidate::type() const { return mType; }
 
 Candidate::TransportType Candidate::transportType() const { return mTransportType; }
 
+string Candidate::foundation() const { return mFoundation; }
+
+uint32_t Candidate::component() const { return mComponent; }
+
 uint32_t Candidate::priority() const { return mPriority; }
 
 string Candidate::candidate() const {

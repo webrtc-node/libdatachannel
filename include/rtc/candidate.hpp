@@ -35,6 +35,8 @@ public:
 
 	Type type() const;
 	TransportType transportType() const;
+	string foundation() const;
+	uint32_t component() const;
 	uint32_t priority() const;
 	string candidate() const;
 	string mid() const;

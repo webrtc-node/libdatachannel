@@ -226,6 +226,16 @@ Description IceTransport::getLocalDescription(Description::Type type) const {
 	return desc;
 }
 
+bool IceTransport::clearRemoteDescription() {
+	std::lock_guard lock(mConfigurationMutex);
+	if (mGatheringState != GatheringState::New ||
+	    juice_clear_remote_description(mAgent.get()) != JUICE_ERR_SUCCESS)
+		return false;
+	mRole = Description::Role::ActPass;
+	setMid("0");
+	return true;
+}
+
 void IceTransport::setRemoteDescription(const Description &description) {
 	// RFC 5763: The answerer MUST use either a setup attribute value of setup:active or
 	// setup:passive.
@@ -238,17 +248,20 @@ void IceTransport::setRemoteDescription(const Description &description) {
 	// will not begin until the answerer is received, which adds additional latency.
 	// setup:active allows the answer and the DTLS handshake to occur in parallel. Thus,
 	// setup:active is RECOMMENDED.
-	if (mRole == Description::Role::ActPass)
-		mRole = description.role() == Description::Role::Active ? Description::Role::Passive
+	auto role = mRole;
+	if (role == Description::Role::ActPass ||
+	    (description.type() == Description::Type::Offer && mGatheringState == GatheringState::New))
+		role = description.role() == Description::Role::Active ? Description::Role::Passive
 		                                                        : Description::Role::Active;
 
-	if (mRole == description.role())
+	if (role == description.role())
 		throw std::invalid_argument("Incompatible roles with remote description");
 
-	setMid(description.bundleMid());
 	if (juice_set_remote_description(mAgent.get(),
 	                                 description.generateApplicationSdp("\r\n").c_str()) < 0)
 		throw std::invalid_argument("Invalid ICE settings from remote SDP");
+	mRole = role;
+	setMid(description.bundleMid());
 }
 
 bool IceTransport::addRemoteCandidate(const Candidate &candidate) {

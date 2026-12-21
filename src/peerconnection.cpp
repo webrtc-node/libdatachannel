@@ -203,8 +203,9 @@ void PeerConnection::setRemoteDescription(Description description) {
 	PLOG_VERBOSE << "Setting remote description: " << string(description);
 
 	if (description.type() == Description::Type::Rollback) {
-		// This is mostly useless because we accept any offer
 		PLOG_VERBOSE << "Rolling back pending remote description";
+		if (impl()->signalingState == SignalingState::HaveRemoteOffer)
+			impl()->rollbackInitialRemoteDescription();
 		impl()->changeSignalingState(SignalingState::Stable);
 		return;
 	}
@@ -247,6 +248,15 @@ void PeerConnection::setRemoteDescription(Description description) {
 		}
 		newSignalingState = SignalingState::Stable;
 		break;
+
+#if !USE_NICE
+	case SignalingState::HaveRemoteOffer:
+		if (description.type() != Description::Type::Offer || impl()->localDescription() ||
+		    impl()->gatheringState != GatheringState::New)
+			throw std::logic_error("Cannot replace an active remote description");
+		newSignalingState = SignalingState::HaveRemoteOffer;
+		break;
+#endif
 
 	case SignalingState::HaveRemotePranswer:
 		description.hintType(Description::Type::Answer);
