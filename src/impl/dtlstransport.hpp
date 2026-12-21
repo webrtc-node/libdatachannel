@@ -61,6 +61,7 @@ protected:
 
 	void processRecv();
 	void enqueueRecv();
+	void scheduleRecv(std::chrono::steady_clock::time_point time);
 	void doRecv();
 	void directRecv();
 	void stopDirectRecv();
@@ -75,6 +76,7 @@ protected:
 	Queue<message_ptr> mIncomingQueue;
 	std::atomic<int> mPendingRecvCount = 0;
 	std::atomic<bool> mDirectRecvAllowed = false;
+	std::atomic<unsigned int> mRecvTimerGeneration = 0;
 	std::mutex mRecvMutex;
 	std::atomic<unsigned int> mCurrentDscp = 0;
 	std::atomic<bool> mOutgoingResult = true;
