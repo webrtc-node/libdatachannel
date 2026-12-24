@@ -84,6 +84,7 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 	string localBundleMid() const;
 
 	bool negotiationNeeded() const;
+	void setReceivePaused(bool paused);
 
 	void setMediaHandler(shared_ptr<MediaHandler> handler);
 	shared_ptr<MediaHandler> getMediaHandler() const;
@@ -159,6 +160,7 @@ private:
 	std::mutex mDtlsTransportInitMutex;
 	std::mutex mSctpTransportInitMutex;
 	shared_ptr<SctpTransport> mSctpTransport;
+	std::atomic<bool> mReceivePaused = false;
 
 	std::unordered_map<uint16_t, weak_ptr<DataChannel>> mDataChannels; // by stream ID
 	std::vector<weak_ptr<DataChannel>> mUnassignedDataChannels;

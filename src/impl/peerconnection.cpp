@@ -105,6 +105,17 @@ void PeerConnection::remoteClose() {
 	}
 }
 
+void PeerConnection::setReceivePaused(bool paused) {
+	auto transport = std::atomic_load(&mSctpTransport);
+	if (!transport || mReceivePaused.exchange(paused) == paused)
+		return;
+
+	if (paused)
+		transport->pauseRecv();
+	else
+		transport->resumeRecv();
+}
+
 optional<Description> PeerConnection::localDescription() const {
 	std::lock_guard lock(mLocalDescriptionMutex);
 	return mLocalDescription;

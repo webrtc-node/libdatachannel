@@ -94,6 +94,10 @@ public:
 	GatheringState gatheringState() const;
 	SignalingState signalingState() const;
 	bool negotiationNeeded() const;
+
+	// While paused, no DataChannel receives messages, and the remote peer stops sending
+	// once the SCTP receive window is full. No effect before the first message.
+	void setReceivePaused(bool paused);
 	bool hasMedia() const;
 	optional<Description> localDescription() const;
 	optional<Description> remoteDescription() const;

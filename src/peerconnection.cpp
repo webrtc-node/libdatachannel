@@ -73,6 +73,8 @@ optional<Description> PeerConnection::remoteDescription() const {
 	return impl()->remoteDescription();
 }
 
+void PeerConnection::setReceivePaused(bool paused) { impl()->setReceivePaused(paused); }
+
 size_t PeerConnection::remoteMaxMessageSize() const { return impl()->remoteMaxMessageSize(); }
 
 bool PeerConnection::hasMedia() const {

@@ -106,3 +106,47 @@ TestResult test_unread_messages() {
 
 	return TestResult(true);
 }
+
+// Pausing must stop the sender through flow control without losing any message.
+TestResult test_receive_paused() {
+	InitLogger(LogLevel::Warning);
+
+	Pair pair;
+	if (!waitFor([&]() { return pair.isOpen(); }))
+		return TestResult(false, "DataChannels are not open");
+
+	const int messagesCount = 400;
+	const size_t messageSize = 64 * 1024;
+	pair.receiver->onMessage([&pair](message_variant message) {
+		if (int(get<binary>(message)[0]) != pair.received % 256)
+			pair.ordered = false;
+		if (++pair.received == 1)
+			pair.pc2.setReceivePaused(true);
+	});
+	for (int i = 0; i < messagesCount; ++i)
+		pair.sender->send(binary(messageSize, byte(i % 256)));
+
+	this_thread::sleep_for(1s);
+	if (pair.received != 1)
+		return TestResult(false, "Messages were delivered while paused");
+	if (pair.sender->bufferedAmount() < messagesCount * messageSize / 2)
+		return TestResult(false, "The sender was not stopped");
+
+	pair.pc2.setReceivePaused(false);
+	if (!waitFor([&]() { return pair.received == messagesCount; }))
+		return TestResult(false, "Messages were lost after resuming");
+	if (!pair.ordered)
+		return TestResult(false, "Messages were delivered out of order");
+
+	// Closing must complete while paused
+	pair.pc2.setReceivePaused(true);
+	pair.sender->send(string("unread"));
+	pair.pc2.close();
+	if (!waitFor([&]() {
+		    return pair.pc2.state() == PeerConnection::State::Closed &&
+		           pair.pc1.state() == PeerConnection::State::Closed;
+	    }))
+		return TestResult(false, "A paused connection did not close");
+
+	return TestResult(true);
+}
