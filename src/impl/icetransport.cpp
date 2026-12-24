@@ -48,16 +48,7 @@ void IceTransport::Cleanup() {
 	// Dummy
 }
 
-IceTransport::IceTransport(const Configuration &config, candidate_callback candidateCallback,
-                           state_callback stateChangeCallback,
-                           gathering_state_callback gatheringStateChangeCallback)
-    : Transport(nullptr, std::move(stateChangeCallback)), mRole(Description::Role::ActPass),
-      mMid("0"), mGatheringState(GatheringState::New),
-      mCandidateCallback(std::move(candidateCallback)),
-      mGatheringStateChangeCallback(std::move(gatheringStateChangeCallback)), mConfig(config) {
-
-	PLOG_DEBUG << "Initializing ICE transport (libjuice)";
-
+void IceTransport::InitLogging() {
 	juice_log_level_t level;
 	auto logger = plog::get();
 	switch (logger ? logger->getMaxSeverity() : plog::none) {
@@ -83,7 +74,19 @@ IceTransport::IceTransport(const Configuration &config, candidate_callback candi
 	}
 	juice_set_log_handler(IceTransport::LogCallback);
 	juice_set_log_level(level);
+}
 
+IceTransport::IceTransport(const Configuration &config, candidate_callback candidateCallback,
+                           state_callback stateChangeCallback,
+                           gathering_state_callback gatheringStateChangeCallback)
+    : Transport(nullptr, std::move(stateChangeCallback)), mRole(Description::Role::ActPass),
+      mMid("0"), mGatheringState(GatheringState::New),
+      mCandidateCallback(std::move(candidateCallback)),
+      mGatheringStateChangeCallback(std::move(gatheringStateChangeCallback)), mConfig(config) {
+
+	PLOG_DEBUG << "Initializing ICE transport (libjuice)";
+
+	InitLogging();
 	mAgent = createAgent();
 	setIceConfiguration(config.iceTransportPolicy, config.iceServers);
 }

@@ -36,6 +36,9 @@ class IceTransport : public Transport {
 public:
 	static void Init();
 	static void Cleanup();
+#if !USE_NICE
+	static void InitLogging(); // follows the current level of the logger
+#endif
 
 	enum class GatheringState { New = 0, InProgress = 1, Complete = 2 };
 

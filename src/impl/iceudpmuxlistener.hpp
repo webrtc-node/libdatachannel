@@ -11,6 +11,7 @@
 #define RTC_IMPL_ICE_UDP_MUX_LISTENER_H
 
 #include "common.hpp"
+#include "init.hpp"
 
 #include "rtc/iceudpmuxlistener.hpp"
 
@@ -28,10 +29,12 @@ struct IceUdpMuxListener final {
 
 	void stop();
 
-	const uint16_t port;
+	uint16_t port; // the port in use, even if 0 was requested
 	synchronized_callback<IceUdpMuxRequest> unhandledStunRequestCallback;
 
 private:
+	const init_token mInitToken = Init::Instance().token();
+
 #if !USE_NICE
 	static void UnhandledStunRequestCallback(const juice_mux_binding_request *info, void *user_ptr);
 #endif
