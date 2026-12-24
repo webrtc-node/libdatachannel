@@ -1,0 +1,108 @@
+/**
+ * Copyright (c) 2026 Paul-Louis Ageneau
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+#include "rtc/rtc.hpp"
+#include "test.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <thread>
+#include <vector>
+
+using namespace rtc;
+using namespace std;
+
+namespace {
+
+Configuration manualNegotiation() {
+	Configuration config;
+	config.disableAutoNegotiation = true;
+	return config;
+}
+
+struct Pair {
+	Pair() : pc1(manualNegotiation()), pc2(manualNegotiation()) {
+		pc1.onLocalDescription([this](Description sdp) {
+			pc2.setRemoteDescription(sdp);
+			pc2.setLocalDescription();
+		});
+		pc1.onLocalCandidate([this](Candidate candidate) { pc2.addRemoteCandidate(candidate); });
+		pc2.onLocalDescription([this](Description sdp) { pc1.setRemoteDescription(sdp); });
+		pc2.onLocalCandidate([this](Candidate candidate) { pc1.addRemoteCandidate(candidate); });
+
+		DataChannelInit init;
+		init.negotiated = true;
+		init.id = 1;
+		receiver = pc2.createDataChannel("unread", init);
+		sender = pc1.createDataChannel("unread", init);
+		pc1.setLocalDescription();
+	}
+
+	bool isOpen() const { return sender->isOpen() && receiver->isOpen(); }
+
+	PeerConnection pc1, pc2;
+	shared_ptr<DataChannel> sender, receiver;
+	atomic<int> received = 0;
+	atomic<bool> ordered = true;
+};
+
+bool waitFor(function<bool()> condition) {
+	for (int attempts = 100; attempts > 0; --attempts) {
+		if (condition())
+			return true;
+		this_thread::sleep_for(100ms);
+	}
+	return condition();
+}
+
+} // namespace
+
+// Channels that nobody reads must not hold up the threads other connections need.
+TestResult test_unread_messages() {
+	InitLogger(LogLevel::Warning);
+
+	const int messagesCount = 5000;
+	vector<unique_ptr<Pair>> pairs;
+	for (unsigned int i = 0; i < max(4u, thread::hardware_concurrency()); ++i)
+		pairs.push_back(make_unique<Pair>());
+
+	if (!waitFor([&]() {
+		    return all_of(pairs.begin(), pairs.end(), [](const auto &pair) { return pair->isOpen(); });
+	    }))
+		return TestResult(false, "DataChannels are not open");
+
+	for (auto &pair : pairs)
+		for (int i = 0; i < messagesCount; ++i)
+			pair->sender->send(to_string(i));
+	this_thread::sleep_for(1s);
+
+	Pair other;
+	if (!waitFor([&]() { return other.isOpen(); }))
+		return TestResult(false, "Unread messages block an unrelated connection");
+
+	for (auto &pair : pairs)
+		pair->receiver->onMessage([pair = pair.get()](message_variant message) {
+			if (get<string>(message) != to_string(pair->received++))
+				pair->ordered = false;
+		});
+
+	if (!waitFor([&]() {
+		    return all_of(pairs.begin(), pairs.end(),
+		                  [&](const auto &pair) { return pair->received == messagesCount; });
+	    }))
+		return TestResult(false, "Unread messages were not delivered later");
+
+	for (auto &pair : pairs)
+		if (!pair->ordered)
+			return TestResult(false, "Unread messages were delivered out of order");
+
+	return TestResult(true);
+}

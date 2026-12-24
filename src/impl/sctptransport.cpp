@@ -424,6 +424,10 @@ void SctpTransport::closeStream(unsigned int stream) {
 
 void SctpTransport::close() {
 	mSendQueue.stop();
+	// The shutdown completes with a notification that must be read
+	if (!mClosing.exchange(true) && mRecvPauseCount > 0)
+		enqueueRecv();
+
 	if (state() == State::Connected) {
 		mProcessor.enqueue(&SctpTransport::flush, shared_from_this());
 	} else if (state() == State::Connecting) {
@@ -439,6 +443,15 @@ void SctpTransport::close() {
 		mWrittenCondition.notify_all();
 	}
 }
+
+void SctpTransport::pauseRecv() { ++mRecvPauseCount; }
+
+void SctpTransport::resumeRecv() {
+	if (--mRecvPauseCount == 0)
+		enqueueRecv();
+}
+
+bool SctpTransport::isRecvPaused() const { return mRecvPauseCount > 0 && !mClosing; }
 
 unsigned int SctpTransport::maxStream() const {
 	unsigned int streamsCount = mNegotiatedStreamsCount.value_or(MAX_SCTP_STREAMS_COUNT);
@@ -480,7 +493,7 @@ void SctpTransport::doRecv() {
 	std::lock_guard lock(mRecvMutex);
 	--mPendingRecvCount;
 	try {
-		while (state() != State::Disconnected && state() != State::Failed) {
+		while (state() != State::Disconnected && state() != State::Failed && !isRecvPaused()) {
 			const size_t bufferSize = 65536;
 			byte buffer[bufferSize];
 			socklen_t fromlen = 0;
@@ -514,6 +527,10 @@ void SctpTransport::doRecv() {
 					auto n = reinterpret_cast<union sctp_notification *>(notification.data());
 					processNotification(n, notification.size());
 				}
+
+			} else if (mRecvPauseCount > 0) {
+				// Closing while paused: nobody will read the message
+				mPartialMessage.clear();
 
 			} else {
 				// SCTP message
@@ -751,7 +768,7 @@ void SctpTransport::handleUpcall() noexcept {
 
 		int events = usrsctp_get_events(mSock);
 
-		if (events & SCTP_EVENT_READ)
+		if (events & SCTP_EVENT_READ && !isRecvPaused())
 			enqueueRecv();
 
 		if (events & SCTP_EVENT_WRITE)

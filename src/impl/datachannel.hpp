@@ -67,7 +67,11 @@ protected:
 	std::atomic<bool> mIsClosed = false;
 
 private:
+	void updateRecvPause();
+
 	Queue<message_ptr> mRecvQueue;
+	std::mutex mRecvPauseMutex;
+	bool mRecvPaused = false; // guarded by mRecvPauseMutex
 };
 
 struct OutgoingDataChannel final : public DataChannel {

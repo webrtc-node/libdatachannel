@@ -52,6 +52,11 @@ public:
 	void closeStream(unsigned int stream);
 	void close();
 
+	// Stop reading messages, so the receive window eventually stops the remote peer.
+	// Each pause needs a matching resume. Closing a paused transport discards the rest.
+	void pauseRecv();
+	void resumeRecv();
+
 	unsigned int maxStream() const;
 
 	// Stats
@@ -84,6 +89,7 @@ private:
 	void doFlush();
 	void enqueueRecv();
 	void enqueueFlush();
+	bool isRecvPaused() const;
 	bool trySendQueue();
 	bool trySendMessage(const message_ptr &message);
 	void updateBufferedAmount(uint16_t streamId, ptrdiff_t delta);
@@ -103,6 +109,8 @@ private:
 
 	Processor mProcessor;
 	std::atomic<int> mPendingRecvCount = 0;
+	std::atomic<int> mRecvPauseCount = 0;
+	std::atomic<bool> mClosing = false;
 	std::atomic<int> mPendingFlushCount = 0;
 	std::mutex mRecvMutex;
 	std::recursive_mutex mSendMutex; // buffered amount callback is synchronous

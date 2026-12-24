@@ -77,7 +77,7 @@ bool DataChannel::IsOpenMessage(const message_ptr &message) {
 DataChannel::DataChannel(weak_ptr<PeerConnection> pc, string label, string protocol,
                          Reliability reliability)
     : mPeerConnection(std::move(pc)), mLabel(std::move(label)), mProtocol(std::move(protocol)),
-      mRecvQueue(RECV_QUEUE_LIMIT, message_size_func) {
+      mRecvQueue(0, message_size_func) { // limited by updateRecvPause()
 
 	if(reliability.maxPacketLifeTime && reliability.maxRetransmits)
 		throw std::invalid_argument("Both maxPacketLifeTime and maxRetransmits are set");
@@ -109,13 +109,39 @@ void DataChannel::close() {
 
 		triggerClosed();
 		resetCallbacks();
+		updateRecvPause();
 	}	
+}
+
+// This runs on a thread shared with other connections, so it must not block when the
+// queue is full. Pause the SCTP transport instead until the queue has been read.
+void DataChannel::updateRecvPause() {
+	std::lock_guard lock(mRecvPauseMutex);
+	const size_t size = mRecvQueue.size();
+	const bool pause = !mIsClosed && size >= (mRecvPaused ? RECV_QUEUE_LIMIT / 2 : RECV_QUEUE_LIMIT);
+	if (pause == mRecvPaused)
+		return;
+
+	shared_ptr<SctpTransport> transport;
+	{
+		std::shared_lock transportLock(mMutex);
+		transport = mSctpTransport.lock();
+	}
+	if (!transport)
+		return;
+
+	mRecvPaused = pause;
+	if (pause)
+		transport->pauseRecv();
+	else
+		transport->resumeRecv();
 }
 
 void DataChannel::remoteClose() { close(); }
 
 optional<message_variant> DataChannel::receive() {
 	auto next = mRecvQueue.pop();
+	updateRecvPause();
 	return next ? std::make_optional(to_variant(std::move(**next))) : nullopt;
 }
 
@@ -235,6 +261,7 @@ void DataChannel::incoming(message_ptr message) {
 	case Message::Binary:
 		mRecvQueue.push(std::move(message));
 		triggerAvailable(mRecvQueue.size());
+		updateRecvPause();
 		break;
 	default:
 		// Ignore
