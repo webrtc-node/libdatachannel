@@ -144,6 +144,10 @@ void PeerConnection::setLocalDescription(Description::Type type, LocalDescriptio
 	if (!iceTransport)
 		return; // closed
 
+	if (init.iceUfrag && init.icePwd && type == Description::Type::Offer && localDescription() &&
+	    localDescription()->iceUfrag() != init.iceUfrag)
+		impl()->restartIce();
+
 	if (init.iceUfrag && init.icePwd) {
 		PLOG_DEBUG << "Setting custom ICE attributes, ufrag=\"" << *init.iceUfrag << "\", pwd=\"" << *init.icePwd << "\"";
 		iceTransport->setIceAttributes(*init.iceUfrag, *init.icePwd);
@@ -207,7 +211,7 @@ void PeerConnection::setRemoteDescription(Description description) {
 	if (description.type() == Description::Type::Rollback) {
 		PLOG_VERBOSE << "Rolling back pending remote description";
 		if (impl()->signalingState == SignalingState::HaveRemoteOffer)
-			impl()->rollbackInitialRemoteDescription();
+			impl()->rollbackRemoteDescription();
 		impl()->changeSignalingState(SignalingState::Stable);
 		return;
 	}
@@ -305,7 +309,28 @@ void PeerConnection::setRemoteDescription(Description description) {
 	if (!iceTransport)
 		return; // closed
 
-	iceTransport->setRemoteDescription(description); // ICE transport might reject the description
+	bool restarted = false;
+	if (auto previous = remoteDescription(); previous && localDescription()) {
+		const bool newGeneration = previous->iceUfrag() != description.iceUfrag() ||
+		                           previous->icePwd() != description.icePwd();
+		if (description.type() == Description::Type::Offer) {
+			restarted = newGeneration;
+			if (restarted)
+				impl()->restartIce();
+		} else if (!newGeneration && impl()->pendingOfferRestartsIce()) {
+			// The remote peer did not follow the restart
+			impl()->cancelIceRestart();
+		}
+	}
+
+	try {
+		iceTransport->setRemoteDescription(description);
+	} catch (...) {
+		// ICE transport might reject the description
+		if (restarted)
+			impl()->cancelIceRestart();
+		throw;
+	}
 
 	impl()->processRemoteDescription(std::move(description));
 	impl()->changeSignalingState(newSignalingState);

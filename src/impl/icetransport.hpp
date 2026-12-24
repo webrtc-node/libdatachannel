@@ -25,8 +25,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace rtc::impl {
 
@@ -47,7 +49,7 @@ public:
 	std::function<void(rtc::PeerConnection::IceUpdate)> onIceUpdate;
 
 	Description::Role role() const;
-	GatheringState gatheringState() const;
+	GatheringState gatheringState() const { return mGatheringState; }
 	Description getLocalDescription(Description::Type type) const;
 	void setRemoteDescription(const Description &description);
 	bool addRemoteCandidate(const Candidate &candidate);
@@ -56,6 +58,17 @@ public:
 #if !USE_NICE
 	bool clearRemoteDescription();
 	void setIceConfiguration(TransportPolicy policy, std::vector<IceServer> servers);
+
+	// An ICE restart runs a second agent next to the current one, which keeps carrying data until
+	// the new one connects. Descriptions, candidates and gathering then apply to the new agent.
+	bool canRestart() const;
+	void restart();
+	void cancelRestart();
+	bool isRestarting() const;
+	void destroyRetiredAgent(); // the oldest one
+	void failIfLost(std::chrono::steady_clock::duration timeout);
+	std::function<void(size_t retiredCount)> onAgentRetired;
+	std::function<void()> onAgentLost;
 #endif
 
 	optional<string> getLocalAddress() const;
@@ -86,7 +99,25 @@ private:
 	gathering_state_callback mGatheringStateChangeCallback;
 
 #if !USE_NICE
-	unique_ptr<juice_agent_t, void (*)(juice_agent_t *)> mAgent;
+	using agent_ptr = shared_ptr<juice_agent_t>;
+	agent_ptr createAgent();
+	agent_ptr currentAgent() const;
+	agent_ptr latestAgent() const; // the restarting agent if there is one
+	bool isLatestAgent(const juice_agent_t *agent) const;
+	bool acceptUpdate(juice_agent_t *agent, juice_state_t &state, bool unresponsive, bool &lost);
+	void applyIceServers(juice_agent_t *agent, TransportPolicy policy,
+	                     const std::vector<IceServer> &servers);
+
+	const Configuration mConfig;
+	// Taken by libjuice callbacks, so never call anything in libjuice that locks with it held.
+	mutable std::mutex mGenerationsMutex;
+	agent_ptr mAgent, mNextAgent;
+	std::deque<agent_ptr> mRetiredAgents;
+	GatheringState mPreviousGatheringState = GatheringState::New;
+	bool mRestarted = false;
+	bool mAgentLost = false;
+	std::chrono::steady_clock::time_point mAgentLostAt;
+	std::vector<IceServer> mIceServers;
 	std::mutex mConfigurationMutex;
 	// libjuice only locks an agent once it is gathering. Until then, resolver threads adding
 	// remote candidates must be kept apart from each other and from the signaling thread.

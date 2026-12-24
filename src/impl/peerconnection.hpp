@@ -53,7 +53,11 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 
 	void endLocalCandidates();
 	void rollbackLocalDescription();
+	void rollbackRemoteDescription();
 	void rollbackInitialRemoteDescription();
+	void restartIce();
+	void cancelIceRestart();
+	bool pendingOfferRestartsIce() const;
 	bool checkFingerprint(const std::string &fingerprint);
 	void forwardMessage(message_ptr message);
 	void forwardMedia(message_ptr message);
@@ -147,8 +151,10 @@ private:
 	optional<Description> mLocalDescription;
 	optional<Description> mCurrentLocalDescription;
 	mutable std::mutex mLocalDescriptionMutex;
+	std::atomic<GatheringState> mPreviousGatheringState = GatheringState::New;
 
 	optional<Description> mRemoteDescription;
+	optional<Description> mPreviousRemoteDescription; // restored if an ICE restart is rolled back
 	CertificateFingerprint::Algorithm mRemoteFingerprintAlgorithm = CertificateFingerprint::Algorithm::Sha256;
 	optional<string> mRemoteFingerprint;
 	mutable std::mutex mRemoteDescriptionMutex;

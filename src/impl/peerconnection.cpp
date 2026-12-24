@@ -17,6 +17,7 @@
 #include "processor.hpp"
 #include "rtp.hpp"
 #include "sctptransport.hpp"
+#include "threadpool.hpp"
 #include "utils.hpp"
 
 #if RTC_ENABLE_MEDIA
@@ -245,6 +246,28 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 				                         self, &self->iceUpdateCallback, std::move(update));
 			}
 		};
+#if !USE_NICE
+		weak_ptr<IceTransport> weakTransport = transport;
+		transport->onAgentRetired = [weakTransport](size_t retiredCount) {
+			auto destroy = [weakTransport]() {
+				if (auto transport = weakTransport.lock())
+					transport->destroyRetiredAgent();
+			};
+			// The remote peer might still send on the previous path, but restarting repeatedly must
+			// not pile up agents.
+			ThreadPool::Instance().schedule(std::chrono::seconds(15), destroy);
+			if (retiredCount > MAX_RETIRED_ICE_AGENTS)
+				ThreadPool::Instance().schedule(std::chrono::seconds(0), destroy);
+		};
+		transport->onAgentLost = [weakTransport]() {
+			// Give up if the restart does not complete
+			const auto timeout = std::chrono::seconds(30);
+			ThreadPool::Instance().schedule(timeout, [weakTransport, timeout]() {
+				if (auto transport = weakTransport.lock())
+					transport->failIfLost(timeout);
+			});
+		};
+#endif
 		return emplaceTransport(this, &mIceTransport, std::move(transport));
 
 	} catch (const std::exception &e) {
@@ -468,11 +491,14 @@ void PeerConnection::endLocalCandidates() {
 
 void PeerConnection::rollbackLocalDescription() {
 	PLOG_DEBUG << "Rolling back pending local description";
+	if (pendingOfferRestartsIce())
+		cancelIceRestart();
 
 	std::unique_lock lock(mLocalDescriptionMutex);
 	if (mCurrentLocalDescription) {
 		std::vector<Candidate> existingCandidates;
-		if (mLocalDescription)
+		if (mLocalDescription &&
+		    mLocalDescription->iceUfrag() == mCurrentLocalDescription->iceUfrag())
 			existingCandidates = mLocalDescription->extractCandidates();
 
 		mLocalDescription.emplace(std::move(*mCurrentLocalDescription));
@@ -1135,7 +1161,9 @@ void PeerConnection::processLocalDescription(Description description) {
 
 		std::vector<Candidate> existingCandidates;
 		if (mLocalDescription) {
-			existingCandidates = mLocalDescription->extractCandidates();
+			// Candidates belong to one ICE generation
+			if (mLocalDescription->iceUfrag() == description.iceUfrag())
+				existingCandidates = mLocalDescription->extractCandidates();
 			mCurrentLocalDescription.emplace(std::move(*mLocalDescription));
 		}
 
@@ -1165,6 +1193,53 @@ void PeerConnection::processLocalCandidate(Candidate candidate) {
 
 	mProcessor.enqueue(&PeerConnection::trigger<Candidate>, shared_from_this(),
 	                   &localCandidateCallback, std::move(candidate));
+}
+
+void PeerConnection::restartIce() {
+#if !USE_NICE
+	auto ice = getIceTransport();
+	if (!ice)
+		throw std::logic_error("Peer connection is closed");
+
+	const bool restarting = ice->isRestarting();
+	ice->restart();
+	const auto previousState = gatheringState.exchange(GatheringState::New);
+	if (!restarting)
+		mPreviousGatheringState = previousState;
+#endif
+}
+
+void PeerConnection::cancelIceRestart() {
+#if !USE_NICE
+	auto ice = getIceTransport();
+	if (!ice || !ice->isRestarting())
+		return;
+
+	ice->cancelRestart();
+	gatheringState = ice->gatheringState() == IceTransport::GatheringState::Complete
+	                     ? GatheringState::Complete
+	                     : mPreviousGatheringState.load();
+#endif
+}
+
+// A restart that was already negotiated goes on in the background, whatever the next offer does.
+bool PeerConnection::pendingOfferRestartsIce() const {
+	std::lock_guard lock(mLocalDescriptionMutex);
+	return signalingState == SignalingState::HaveLocalOffer && mLocalDescription &&
+	       mCurrentLocalDescription &&
+	       mLocalDescription->iceUfrag() != mCurrentLocalDescription->iceUfrag();
+}
+
+void PeerConnection::rollbackRemoteDescription() {
+	{
+		std::lock_guard lock(mRemoteDescriptionMutex);
+		if (mPreviousRemoteDescription) {
+			mRemoteDescription = std::exchange(mPreviousRemoteDescription, nullopt);
+			cancelIceRestart();
+			return;
+		}
+	}
+	rollbackInitialRemoteDescription();
 }
 
 void PeerConnection::rollbackInitialRemoteDescription() {
@@ -1232,8 +1307,16 @@ void PeerConnection::processRemoteDescription(Description description) {
 		std::lock_guard lock(mRemoteDescriptionMutex);
 
 		std::vector<Candidate> existingCandidates;
-		if (mRemoteDescription)
-			existingCandidates = mRemoteDescription->extractCandidates();
+		if (signalingState == SignalingState::Stable)
+			mPreviousRemoteDescription.reset();
+		if (mRemoteDescription) {
+			// Candidates belong to one ICE generation
+			if (mRemoteDescription->iceUfrag() == description.iceUfrag())
+				existingCandidates = mRemoteDescription->extractCandidates();
+			else if (signalingState == SignalingState::Stable &&
+			         description.type() == Description::Type::Offer && localDescription())
+				mPreviousRemoteDescription = std::move(mRemoteDescription);
+		}
 
 		mRemoteDescription.emplace(description);
 		mRemoteDescription->addCandidates(std::move(existingCandidates));
