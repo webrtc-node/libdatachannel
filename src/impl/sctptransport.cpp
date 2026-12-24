@@ -53,6 +53,9 @@ using namespace std::chrono;
 
 namespace rtc::impl {
 
+// Messages read or sent by the thread that received a packet, before another thread takes over
+static const int MAX_INLINE_MESSAGES = 4;
+
 using utils::to_uint16;
 using utils::to_uint32;
 
@@ -83,6 +86,8 @@ private:
 };
 
 SctpTransport::InstancesSet* SctpTransport::Instances = nullptr;
+
+thread_local SctpTransport::InputUpcalls *SctpTransport::CurrentInput = nullptr;
 
 void SctpTransport::Init() {
 	// Still running if the last cleanup gave up
@@ -352,7 +357,13 @@ void SctpTransport::start() {
 	registerIncoming();
 }
 
-void SctpTransport::stop() { close(); }
+void SctpTransport::stop() {
+	close();
+
+	// Messages can be processed on the thread of the lower layer, see incoming(). Wait for them, so
+	// that thread never releases the last reference to this transport.
+	std::lock_guard lock(mRecvMutex);
+}
 
 struct sockaddr_conn SctpTransport::getSockAddrConn(uint16_t port) {
 	struct sockaddr_conn sconn = {};
@@ -503,7 +514,21 @@ void SctpTransport::incoming(message_ptr message) {
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
 
+	// Upcalls must not call back into usrsctp, but this thread can handle them as soon as the packet
+	// is processed. Handing them to another thread would cost a wakeup for each packet, and both
+	// threads would then compete for the locks of the association.
+	InputUpcalls upcalls;
+	if (state() == State::Connected)
+		upcalls.transport = this;
+
+	CurrentInput = &upcalls;
 	usrsctp_conninput(this, message->data(), message->size(), 0);
+	CurrentInput = nullptr;
+
+	if (upcalls.read)
+		recvInline();
+	if (upcalls.write)
+		flushInline();
 }
 
 bool SctpTransport::outgoing(message_ptr message) {
@@ -516,9 +541,30 @@ bool SctpTransport::outgoing(message_ptr message) {
 void SctpTransport::doRecv() {
 	std::lock_guard lock(mRecvMutex);
 	--mPendingRecvCount;
+	const int count = readMessages();
+	mManyMessages = count > MAX_INLINE_MESSAGES;
+}
+
+void SctpTransport::recvInline() {
+	// Many small messages can take longer to read than the packet took to process. Leave them to
+	// another thread, so this one can go on with the next packet.
+	std::unique_lock lock(mRecvMutex, std::defer_lock);
+	if (!mManyMessages && lock.try_lock() &&
+	    readMessages(MAX_INLINE_MESSAGES) < MAX_INLINE_MESSAGES)
+		return;
+
+	if (lock)
+		lock.unlock();
+
+	enqueueRecv();
+}
+
+int SctpTransport::readMessages(int limit) {
+	// Requires mRecvMutex to be locked, returns the number of messages and notifications read
+	int count = 0;
 	try {
 		while ((mDraining || (state() != State::Disconnected && state() != State::Failed)) &&
-		       !isRecvPaused()) {
+		       !isRecvPaused() && count < limit) {
 			const size_t bufferSize = 65536;
 			byte buffer[bufferSize];
 			socklen_t fromlen = 0;
@@ -538,6 +584,7 @@ void SctpTransport::doRecv() {
 			}
 
 			PLOG_VERBOSE << "SCTP recv, len=" << len;
+			++count;
 
 			// SCTP_FRAGMENT_INTERLEAVE does not seem to work as expected for messages > 64KB,
 			// therefore partial notifications and messages need to be handled separately.
@@ -580,6 +627,7 @@ void SctpTransport::doRecv() {
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
 	}
+	return count;
 }
 
 void SctpTransport::doFlush() {
@@ -587,6 +635,20 @@ void SctpTransport::doFlush() {
 	--mPendingFlushCount;
 	try {
 		trySendQueue();
+	} catch (const std::exception &e) {
+		PLOG_WARNING << e.what();
+	}
+}
+
+void SctpTransport::flushInline() {
+	// Same as recvInline()
+	std::unique_lock lock(mSendMutex, std::try_to_lock);
+	if (!lock) {
+		enqueueFlush();
+		return;
+	}
+	try {
+		trySendQueue(MAX_INLINE_MESSAGES);
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
 	}
@@ -614,9 +676,14 @@ void SctpTransport::enqueueFlush() {
 	}
 }
 
-bool SctpTransport::trySendQueue() {
+bool SctpTransport::trySendQueue(int limit) {
 	// Requires mSendMutex to be locked
 	while (auto next = mSendQueue.peek()) {
+		if (limit-- == 0) {
+			enqueueFlush();
+			return false;
+		}
+
 		message_ptr message = std::move(*next);
 		if (!trySendMessage(message))
 			return false;
@@ -793,6 +860,12 @@ void SctpTransport::handleUpcall() noexcept {
 		PLOG_VERBOSE << "Handle upcall";
 
 		int events = usrsctp_get_events(mSock);
+
+		if (CurrentInput && CurrentInput->transport == this) {
+			CurrentInput->read |= (events & SCTP_EVENT_READ) != 0;
+			CurrentInput->write |= (events & SCTP_EVENT_WRITE) != 0;
+			return;
+		}
 
 		if (events & SCTP_EVENT_READ && !isRecvPaused())
 			enqueueRecv();

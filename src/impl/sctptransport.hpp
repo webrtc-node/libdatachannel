@@ -18,6 +18,7 @@
 
 #include <condition_variable>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 
@@ -87,11 +88,14 @@ private:
 	bool outgoing(message_ptr message) override;
 
 	void doRecv();
+	void recvInline();
+	int readMessages(int limit = std::numeric_limits<int>::max());
 	void doFlush();
+	void flushInline();
 	void enqueueRecv();
 	void enqueueFlush();
 	bool isRecvPaused() const;
-	bool trySendQueue();
+	bool trySendQueue(int limit = std::numeric_limits<int>::max());
 	bool trySendMessage(const message_ptr &message);
 	void updateBufferedAmount(uint16_t streamId, ptrdiff_t delta);
 	void triggerBufferedAmount(uint16_t streamId, size_t amount);
@@ -114,6 +118,7 @@ private:
 	std::atomic<bool> mClosing = false;
 	std::atomic<bool> mDraining = false;
 	std::atomic<int> mPendingFlushCount = 0;
+	std::atomic<bool> mManyMessages = false; // the last task read too many messages to do inline
 	std::mutex mRecvMutex;
 	std::recursive_mutex mSendMutex; // buffered amount callback is synchronous
 	Queue<message_ptr> mSendQueue;
@@ -135,6 +140,14 @@ private:
 	static void UpcallCallback(struct socket *sock, void *arg, int flags);
 	static int WriteCallback(void *sctp_ptr, void *data, size_t len, uint8_t tos, uint8_t set_df);
 	static void DebugCallback(const char *format, ...);
+
+	// Upcalls triggered by the packet that the current thread is processing
+	struct InputUpcalls {
+		SctpTransport *transport = nullptr;
+		bool read = false;
+		bool write = false;
+	};
+	static thread_local InputUpcalls *CurrentInput;
 
 	class InstancesSet;
 	static InstancesSet* Instances;
