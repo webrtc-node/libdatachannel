@@ -88,6 +88,9 @@ private:
 #if !USE_NICE
 	unique_ptr<juice_agent_t, void (*)(juice_agent_t *)> mAgent;
 	std::mutex mConfigurationMutex;
+	// libjuice only locks an agent once it is gathering. Until then, resolver threads adding
+	// remote candidates must be kept apart from each other and from the signaling thread.
+	mutable std::mutex mAgentMutex;
 	std::mutex mMidMutex;
 	string snapshotMid() {
 		std::lock_guard lock(mMidMutex);

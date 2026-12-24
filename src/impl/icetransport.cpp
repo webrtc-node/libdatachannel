@@ -150,6 +150,7 @@ void IceTransport::setIceConfiguration(TransportPolicy policy, std::vector<IceSe
 			entry.password = server.password.c_str();
 		}
 	}
+	std::lock_guard agentLock(mAgentMutex);
 	auto applyPolicy = [&](TransportPolicy value) {
 		return juice_set_ice_transport_policy(mAgent.get(), value == TransportPolicy::Relay
 		                                                       ? JUICE_ICE_TRANSPORT_POLICY_RELAY
@@ -167,6 +168,7 @@ void IceTransport::setIceConfiguration(TransportPolicy policy, std::vector<IceSe
 }
 
 void IceTransport::setIceAttributes(string uFrag, string pwd) {
+	std::lock_guard agentLock(mAgentMutex);
 	if (juice_set_local_ice_attributes(mAgent.get(), uFrag.c_str(), pwd.c_str()) < 0) {
 		throw std::invalid_argument("Invalid ICE attributes");
 	}
@@ -199,6 +201,7 @@ void IceTransport::addIceServer(IceServer server) {
 	turn_server.password = server.password.c_str();
 	turn_server.port = server.port;
 
+	std::lock_guard agentLock(mAgentMutex);
 	if (juice_add_turn_server(mAgent.get(), &turn_server) != 0)
 		throw std::runtime_error("Failed to add TURN server");
 
@@ -214,8 +217,11 @@ Description::Role IceTransport::role() const { return mRole; }
 
 Description IceTransport::getLocalDescription(Description::Type type) const {
 	char sdp[JUICE_MAX_SDP_STRING_LEN];
-	if (juice_get_local_description(mAgent.get(), sdp, JUICE_MAX_SDP_STRING_LEN) < 0)
-		throw std::runtime_error("Failed to generate local SDP");
+	{
+		std::lock_guard agentLock(mAgentMutex);
+		if (juice_get_local_description(mAgent.get(), sdp, JUICE_MAX_SDP_STRING_LEN) < 0)
+			throw std::runtime_error("Failed to generate local SDP");
+	}
 
 	// RFC 5763: The endpoint that is the offerer MUST use the setup attribute value of
 	// setup:actpass.
@@ -228,6 +234,7 @@ Description IceTransport::getLocalDescription(Description::Type type) const {
 
 bool IceTransport::clearRemoteDescription() {
 	std::lock_guard lock(mConfigurationMutex);
+	std::lock_guard agentLock(mAgentMutex);
 	if (mGatheringState != GatheringState::New ||
 	    juice_clear_remote_description(mAgent.get()) != JUICE_ERR_SUCCESS)
 		return false;
@@ -257,9 +264,12 @@ void IceTransport::setRemoteDescription(const Description &description) {
 	if (role == description.role())
 		throw std::invalid_argument("Incompatible roles with remote description");
 
-	if (juice_set_remote_description(mAgent.get(),
-	                                 description.generateApplicationSdp("\r\n").c_str()) < 0)
-		throw std::invalid_argument("Invalid ICE settings from remote SDP");
+	{
+		std::lock_guard agentLock(mAgentMutex);
+		if (juice_set_remote_description(mAgent.get(),
+		                                 description.generateApplicationSdp("\r\n").c_str()) < 0)
+			throw std::invalid_argument("Invalid ICE settings from remote SDP");
+	}
 	mRole = role;
 	setMid(description.bundleMid());
 }
@@ -269,6 +279,7 @@ bool IceTransport::addRemoteCandidate(const Candidate &candidate) {
 	if (!candidate.isResolved())
 		return false;
 
+	std::lock_guard agentLock(mAgentMutex);
 	return juice_add_remote_candidate(mAgent.get(), string(candidate).c_str()) >= 0;
 }
 
@@ -287,6 +298,8 @@ void IceTransport::gatherLocalCandidates(string mid, std::vector<IceServer> addi
 	lock.unlock();
 	mGatheringStateChangeCallback(GatheringState::InProgress);
 
+	// Candidate callbacks run synchronously here and must not call back into the agent.
+	std::lock_guard agentLock(mAgentMutex);
 	if (juice_gather_candidates(mAgent.get()) < 0) {
 		throw std::runtime_error("Failed to gather local ICE candidates");
 	}
