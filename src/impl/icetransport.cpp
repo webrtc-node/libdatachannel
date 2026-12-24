@@ -416,6 +416,10 @@ void IceTransport::IceUpdateCallback(juice_agent_t *, const juice_ice_update_t *
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
 	}
+	// The agent reports a selected pair as disconnected when the peer stops responding. It may
+	// recover until consent expires, so the transports above stay connected.
+	if (info->state == JUICE_STATE_DISCONNECTED && info->local && info->remote)
+		return;
 	try {
 		iceTransport->processStateChange(static_cast<unsigned int>(info->state));
 	} catch (const std::exception &e) {
