@@ -53,6 +53,7 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 
 	void endLocalCandidates();
 	void rollbackLocalDescription();
+	bool rollbackInitialLocalDescription();
 	void rollbackRemoteDescription();
 	void rollbackInitialRemoteDescription();
 	void restartIce();

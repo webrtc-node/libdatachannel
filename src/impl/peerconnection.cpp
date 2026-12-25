@@ -493,6 +493,8 @@ void PeerConnection::rollbackLocalDescription() {
 	PLOG_DEBUG << "Rolling back pending local description";
 	if (pendingOfferRestartsIce())
 		cancelIceRestart();
+	if (rollbackInitialLocalDescription())
+		return;
 
 	std::unique_lock lock(mLocalDescriptionMutex);
 	if (mCurrentLocalDescription) {
@@ -505,6 +507,29 @@ void PeerConnection::rollbackLocalDescription() {
 		mLocalDescription->addCandidates(std::move(existingCandidates));
 		mCurrentLocalDescription.reset();
 	}
+}
+
+// Without a negotiated description, the next one starts over with new sockets and candidates.
+bool PeerConnection::rollbackInitialLocalDescription() {
+#if !USE_NICE
+	auto ice = getIceTransport();
+	if (!ice || remoteDescription())
+		return false;
+	{
+		std::lock_guard lock(mLocalDescriptionMutex);
+		if (mCurrentLocalDescription)
+			return false;
+	}
+	if (gatheringState != GatheringState::New) {
+		ice->reset(); // no callback from the previous agent runs after this
+		gatheringState = GatheringState::New;
+	}
+	std::lock_guard lock(mLocalDescriptionMutex);
+	mLocalDescription.reset();
+	return true;
+#else
+	return false;
+#endif
 }
 
 bool PeerConnection::checkFingerprint(const std::string &fingerprint) {

@@ -28,6 +28,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace rtc::impl {
@@ -67,6 +68,7 @@ public:
 	bool canRestart() const;
 	void restart();
 	void cancelRestart();
+	void reset(); // discards the agent and its candidates if nothing was negotiated
 	bool isRestarting() const;
 	void destroyRetiredAgent(); // the oldest one
 	void failIfLost(std::chrono::steady_clock::duration timeout);
@@ -104,6 +106,7 @@ private:
 #if !USE_NICE
 	using agent_ptr = shared_ptr<juice_agent_t>;
 	agent_ptr createAgent();
+	static void destroyAgent(agent_ptr agent);
 	agent_ptr currentAgent() const;
 	agent_ptr latestAgent() const; // the restarting agent if there is one
 	bool isLatestAgent(const juice_agent_t *agent) const;
@@ -121,6 +124,7 @@ private:
 	bool mAgentLost = false;
 	std::chrono::steady_clock::time_point mAgentLostAt;
 	std::vector<IceServer> mIceServers;
+	optional<std::pair<string, string>> mIceAttributes; // set by the user
 	std::mutex mConfigurationMutex;
 	// libjuice only locks an agent once it is gathering. Until then, resolver threads adding
 	// remote candidates must be kept apart from each other and from the signaling thread.

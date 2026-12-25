@@ -176,6 +176,27 @@ void IceTransport::restart() {
 	mRestarted = true;
 }
 
+void IceTransport::reset() {
+	PLOG_DEBUG << "Resetting ICE";
+	auto agent = createAgent();
+
+	std::lock_guard configurationLock(mConfigurationMutex);
+	applyIceServers(agent.get(), mPolicy, mIceServers);
+	{
+		std::lock_guard agentLock(mAgentMutex);
+		if (mIceAttributes &&
+		    juice_set_local_ice_attributes(agent.get(), mIceAttributes->first.c_str(),
+		                                   mIceAttributes->second.c_str()) < 0)
+			throw std::runtime_error("Failed to set ICE attributes");
+
+		std::lock_guard lock(mGenerationsMutex);
+		std::swap(mAgent, agent);
+	}
+	destroyAgent(std::move(agent));
+	// Only now, as the agent might have been completing gathering
+	mGatheringState = GatheringState::New;
+}
+
 void IceTransport::cancelRestart() {
 	size_t retired;
 	{
@@ -201,6 +222,10 @@ void IceTransport::destroyRetiredAgent() {
 		agent = std::move(mRetiredAgents.front());
 		mRetiredAgents.pop_front();
 	}
+	destroyAgent(std::move(agent));
+}
+
+void IceTransport::destroyAgent(agent_ptr agent) {
 	// Another thread might be finishing a call. It must not be the one to destroy the agent, as it
 	// might be running a libjuice callback.
 	while (agent.use_count() > 1)
@@ -326,6 +351,7 @@ void IceTransport::setIceAttributes(string uFrag, string pwd) {
 	if (juice_set_local_ice_attributes(latestAgent().get(), uFrag.c_str(), pwd.c_str()) < 0) {
 		throw std::invalid_argument("Invalid ICE attributes");
 	}
+	mIceAttributes.emplace(std::move(uFrag), std::move(pwd));
 }
 
 void IceTransport::addIceServer(IceServer server) {
