@@ -56,6 +56,10 @@ namespace rtc::impl {
 // Messages read or sent by the thread that received a packet, before another thread takes over
 static const int MAX_INLINE_MESSAGES = 4;
 
+// The send buffer grows up to this size on long and fast paths
+static const size_t MAX_SEND_BUFFER_SIZE = 4 * 1024 * 1024;
+static const auto SEND_BUFFER_CHECK_INTERVAL = std::chrono::milliseconds(10);
+
 using utils::to_uint16;
 using utils::to_uint32;
 
@@ -326,6 +330,7 @@ SctpTransport::SctpTransport(shared_ptr<Transport> lower, const Configuration &c
 	if (usrsctp_setsockopt(mSock, SOL_SOCKET, SO_SNDBUF, &sndBuf, sizeof(sndBuf)))
 		throw std::runtime_error("Could not set SCTP send buffer size, errno=" +
 		                         std::to_string(errno));
+	mSendBufferSize = size_t(sndBuf);
 
 	usrsctp_register_address(this);
 	Instances->insert(this);
@@ -790,6 +795,9 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
 
 	if (ret < 0) {
 		if (errno == EWOULDBLOCK || errno == EAGAIN) {
+			if (growSendBuffer())
+				return trySendMessage(message);
+
 			PLOG_VERBOSE << "SCTP sending not possible";
 			return false;
 		}
@@ -1069,6 +1077,47 @@ void SctpTransport::processNotification(const union sctp_notification *notify, s
 void SctpTransport::clearStats() {
 	mBytesReceived = 0;
 	mBytesSent = 0;
+}
+
+bool SctpTransport::growSendBuffer() {
+	// Requires mSendMutex to be locked
+	// Unacknowledged data stays in the send buffer, so its size limits the throughput to one buffer
+	// per round trip. On a long and fast path it grows to twice what the path holds. A round trip
+	// time above the lowest one means that packets wait in a queue. That part does not count, since
+	// more data would only wait longer.
+	if (mSendBufferSize >= MAX_SEND_BUFFER_SIZE)
+		return false;
+
+	const auto now = std::chrono::steady_clock::now();
+	if (now < mNextSendBufferCheck)
+		return false;
+
+	mNextSendBufferCheck = now + SEND_BUFFER_CHECK_INTERVAL;
+
+	struct sctp_status status = {};
+	socklen_t len = sizeof(status);
+	if (usrsctp_getsockopt(mSock, IPPROTO_SCTP, SCTP_STATUS, &status, &len))
+		return false;
+
+	const uint32_t rtt = status.sstat_primary.spinfo_srtt;
+	if (rtt == 0)
+		return false;
+
+	if (mMinRtt == 0 || rtt < mMinRtt)
+		mMinRtt = rtt;
+
+	const uint64_t inPath = uint64_t(status.sstat_primary.spinfo_cwnd) * mMinRtt / rtt;
+	const size_t size = size_t(std::min(inPath * 2, uint64_t(MAX_SEND_BUFFER_SIZE)));
+	if (size <= mSendBufferSize)
+		return false;
+
+	const int value = int(size);
+	if (usrsctp_setsockopt(mSock, SOL_SOCKET, SO_SNDBUF, &value, sizeof(value)))
+		return false;
+
+	PLOG_DEBUG << "SCTP send buffer size=" << size;
+	mSendBufferSize = size;
+	return true;
 }
 
 size_t SctpTransport::bytesSent() { return mBytesSent; }

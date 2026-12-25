@@ -96,6 +96,7 @@ private:
 	bool isRecvPaused() const;
 	bool trySendQueue(int limit = std::numeric_limits<int>::max());
 	bool trySendMessage(const message_ptr &message);
+	bool growSendBuffer();
 	void updateBufferedAmount(uint16_t streamId, ptrdiff_t delta);
 	void triggerBufferedAmount(uint16_t streamId, size_t amount);
 	void sendReset(uint16_t streamId);
@@ -122,6 +123,9 @@ private:
 	std::recursive_mutex mSendMutex; // buffered amount callback is synchronous
 	StreamQueue mSendQueue;
 	bool mSendShutdown = false;
+	size_t mSendBufferSize = 0;
+	uint32_t mMinRtt = 0; // in milliseconds
+	std::chrono::steady_clock::time_point mNextSendBufferCheck = {};
 	std::map<uint16_t, size_t> mBufferedAmount;
 	synchronized_callback<uint16_t, size_t> mBufferedAmountCallback;
 
