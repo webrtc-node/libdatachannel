@@ -73,14 +73,18 @@ void Candidate::parse(string candidate) {
 	using TypeMap_t = std::unordered_map<string, Type>;
 	using TcpTypeMap_t = std::unordered_map<string, TransportType>;
 
-	static const TypeMap_t TypeMap = {{"host", Type::Host},
-	                                  {"srflx", Type::ServerReflexive},
-	                                  {"prflx", Type::PeerReflexive},
-	                                  {"relay", Type::Relayed}};
+	// Leaked on purpose: a network thread may parse a candidate during process
+	// exit, after a function-local static with a destructor would already be
+	// gone. Never destroying these constant tables removes that exit-time race.
+	static const TypeMap_t &TypeMap = *new const TypeMap_t{{"host", Type::Host},
+	                                                       {"srflx", Type::ServerReflexive},
+	                                                       {"prflx", Type::PeerReflexive},
+	                                                       {"relay", Type::Relayed}};
 
-	static const TcpTypeMap_t TcpTypeMap = {{"active", TransportType::TcpActive},
-	                                        {"passive", TransportType::TcpPassive},
-	                                        {"so", TransportType::TcpSo}};
+	static const TcpTypeMap_t &TcpTypeMap =
+	    *new const TcpTypeMap_t{{"active", TransportType::TcpActive},
+	                            {"passive", TransportType::TcpPassive},
+	                            {"so", TransportType::TcpSo}};
 
 	const std::array prefixes{"a=", "candidate:"};
 	for (string prefix : prefixes)
