@@ -14,8 +14,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <exception>
+#include <thread>
+#include <utility>
 
 #if !USE_GNUTLS
 #ifdef _WIN32
@@ -28,6 +31,100 @@
 using namespace std::chrono;
 
 namespace rtc::impl {
+
+// A datagram that arrives alone is processed by the thread that received it, because waking a
+// thread of the pool often takes longer than processing the datagram. With more to do, that thread
+// goes on receiving and leaves the datagrams to the pool.
+namespace {
+
+struct DirectRecv {
+	std::mutex mutex;
+	std::condition_variable condition;
+	DtlsTransport *next = nullptr;    // has the only datagram of the round
+	DtlsTransport *current = nullptr; // is processing it
+	std::thread::id thread;
+};
+
+DirectRecv &directRecvState() {
+	static auto *state = new DirectRecv;
+	return *state;
+}
+
+thread_local bool ReportsRounds = false; // this thread calls ReceiveRoundDone()
+thread_local bool RoundIsBusy = false;   // this round received more than one datagram
+
+} // namespace
+
+void DtlsTransport::processRecv() {
+	if (!ReportsRounds || RoundIsBusy) {
+		enqueueRecv();
+		return;
+	}
+
+	auto &direct = directRecvState();
+	std::unique_lock lock(direct.mutex);
+	auto *next = std::exchange(direct.next, nullptr);
+	if (!next && mDirectRecvAllowed && mPendingRecvCount <= 0) {
+		direct.next = this;
+		return;
+	}
+
+	RoundIsBusy = true;
+	if (next)
+		next->enqueueRecv(); // locked, so it can't be stopped yet
+
+	lock.unlock();
+	if (next != this)
+		enqueueRecv();
+}
+
+void DtlsTransport::ReceiveRoundDone() {
+	ReportsRounds = true;
+	RoundIsBusy = false;
+
+	auto &direct = directRecvState();
+	std::unique_lock lock(direct.mutex);
+	if (!direct.next)
+		return;
+
+	direct.current = std::exchange(direct.next, nullptr);
+	direct.thread = std::this_thread::get_id();
+	auto *transport = direct.current;
+	lock.unlock();
+
+	// This holds no reference to the transport: releasing the last one would destroy the ICE agent
+	// on its own thread. Instead, stopDirectRecv() waits.
+	transport->directRecv();
+
+	lock.lock();
+	direct.current = nullptr;
+	lock.unlock();
+	direct.condition.notify_all();
+}
+
+void DtlsTransport::directRecv() {
+	std::unique_lock lock(mRecvMutex, std::try_to_lock);
+	if (lock)
+		processIncoming();
+	else
+		enqueueRecv();
+}
+
+void DtlsTransport::stopDirectRecv() {
+	auto &direct = directRecvState();
+	std::unique_lock lock(direct.mutex);
+	if (direct.next == this)
+		direct.next = nullptr;
+
+	if (direct.thread != std::this_thread::get_id())
+		direct.condition.wait(lock, [&]() { return direct.current != this; });
+}
+
+void DtlsTransport::doRecv() {
+	std::lock_guard lock(mRecvMutex);
+	--mPendingRecvCount;
+	processIncoming();
+}
 
 void DtlsTransport::enqueueRecv() {
 	if (mPendingRecvCount > 0)
@@ -133,6 +230,7 @@ void DtlsTransport::start() {
 void DtlsTransport::stop() {
 	PLOG_DEBUG << "Stopping DTLS transport";
 	unregisterIncoming();
+	stopDirectRecv();
 	mIncomingQueue.stop();
 	enqueueRecv();
 }
@@ -167,7 +265,7 @@ void DtlsTransport::incoming(message_ptr message) {
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
 	if (mIncomingQueue.tryPush(std::move(message))) {
-		enqueueRecv();
+		processRecv();
 	} else {
 		PLOG_VERBOSE << "DTLS incoming queue is full, dropping";
 	}
@@ -190,10 +288,8 @@ void DtlsTransport::postHandshake() {
 	// Dummy
 }
 
-void DtlsTransport::doRecv() {
-	std::lock_guard lock(mRecvMutex);
-	--mPendingRecvCount;
-
+void DtlsTransport::processIncoming() {
+	// Requires mRecvMutex to be locked
 	if (state() != State::Connecting && state() != State::Connected)
 		return;
 
@@ -472,6 +568,7 @@ void DtlsTransport::start() {
 void DtlsTransport::stop() {
 	PLOG_DEBUG << "Stopping DTLS transport";
 	unregisterIncoming();
+	stopDirectRecv();
 	mIncomingQueue.stop();
 	enqueueRecv();
 }
@@ -504,7 +601,7 @@ void DtlsTransport::incoming(message_ptr message) {
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
 	if (mIncomingQueue.tryPush(std::move(message))) {
-		enqueueRecv();
+		processRecv();
 	} else {
 		PLOG_VERBOSE << "DTLS incoming queue is full, dropping";
 	}
@@ -527,10 +624,8 @@ void DtlsTransport::postHandshake() {
 	// Dummy
 }
 
-void DtlsTransport::doRecv() {
-	std::lock_guard lock(mRecvMutex);
-	--mPendingRecvCount;
-
+void DtlsTransport::processIncoming() {
+	// Requires mRecvMutex to be locked
 	if (state() != State::Connecting && state() != State::Connected)
 		return;
 
@@ -921,6 +1016,7 @@ void DtlsTransport::start() {
 void DtlsTransport::stop() {
 	PLOG_DEBUG << "Stopping DTLS transport";
 	unregisterIncoming();
+	stopDirectRecv();
 	mIncomingQueue.stop();
 	enqueueRecv();
 }
@@ -954,7 +1050,7 @@ void DtlsTransport::incoming(message_ptr message) {
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
 	if (mIncomingQueue.tryPush(std::move(message))) {
-		enqueueRecv();
+		processRecv();
 	} else {
 		PLOG_VERBOSE << "DTLS incoming queue is full, dropping";
 	}
@@ -977,10 +1073,8 @@ void DtlsTransport::postHandshake() {
 	// Dummy
 }
 
-void DtlsTransport::doRecv() {
-	std::lock_guard lock(mRecvMutex);
-	--mPendingRecvCount;
-
+void DtlsTransport::processIncoming() {
+	// Requires mRecvMutex to be locked
 	if (state() != State::Connecting && state() != State::Connected)
 		return;
 

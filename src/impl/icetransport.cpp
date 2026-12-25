@@ -8,6 +8,7 @@
 
 #include "icetransport.hpp"
 #include "configuration.hpp"
+#include "dtlstransport.hpp"
 #include "internals.hpp"
 #include "transport.hpp"
 #include "utils.hpp"
@@ -40,9 +41,7 @@ namespace rtc::impl {
 
 const int MAX_TURN_SERVERS_COUNT = 2;
 
-void IceTransport::Init() {
-	// Dummy
-}
+void IceTransport::Init() { juice_set_round_done_handler(DtlsTransport::ReceiveRoundDone); }
 
 void IceTransport::Cleanup() {
 	// Dummy

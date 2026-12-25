@@ -400,6 +400,9 @@ shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
 						    changeState(State::Connected);
 						    if (auto iceTransport = std::atomic_load(&mIceTransport))
 							    assignDataChannels(iceTransport);
+						    // Handshakes take too long for the thread that receives datagrams
+						    if (auto dtlsTransport = std::atomic_load(&mDtlsTransport))
+							    dtlsTransport->allowDirectRecv();
 						    mProcessor.enqueue(&PeerConnection::openDataChannels,
 						                       shared_from_this());
 						    break;

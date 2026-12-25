@@ -42,14 +42,24 @@ public:
 
 	bool isClient() const { return mIsClient; }
 
+	// From now on, the thread that receives a datagram may process it instead of the thread pool
+	void allowDirectRecv() { mDirectRecvAllowed = true; }
+
+	// Called by the thread that receives datagrams, after a round of receiving
+	static void ReceiveRoundDone();
+
 protected:
 	virtual void incoming(message_ptr message) override;
 	virtual bool outgoing(message_ptr message) override;
 	virtual bool demuxMessage(message_ptr message);
 	virtual void postHandshake();
 
+	void processRecv();
 	void enqueueRecv();
 	void doRecv();
+	void directRecv();
+	void stopDirectRecv();
+	void processIncoming();
 
 	const optional<size_t> mMtu;
 	const certificate_ptr mCertificate;
@@ -59,6 +69,7 @@ protected:
 
 	Queue<message_ptr> mIncomingQueue;
 	std::atomic<int> mPendingRecvCount = 0;
+	std::atomic<bool> mDirectRecvAllowed = false;
 	std::mutex mRecvMutex;
 	std::atomic<unsigned int> mCurrentDscp = 0;
 	std::atomic<bool> mOutgoingResult = true;
