@@ -185,3 +185,38 @@ TestResult test_receive_pause_race() {
 
 	return TestResult(true);
 }
+
+// Messages received before the remote peer closes must be delivered, even while paused.
+TestResult test_receive_paused_remote_close() {
+	InitLogger(LogLevel::Warning);
+
+	const int messagesCount = 8;
+	for (int round = 0; round < 10; ++round) {
+		Pair pair;
+		if (!waitFor([&]() { return pair.isOpen(); }))
+			return TestResult(false, "DataChannels are not open");
+
+		atomic<int> receivedBeforeState = -1;
+		pair.pc2.onStateChange([&](PeerConnection::State) { receivedBeforeState = pair.received.load(); });
+		pair.receiver->onMessage([&pair](message_variant message) {
+			if (int(get<binary>(message)[0]) != pair.received++)
+				pair.ordered = false;
+		});
+		pair.pc2.setReceivePaused(true);
+		for (int i = 0; i < messagesCount; ++i)
+			pair.sender->send(binary(64 * 1024, byte(i)));
+		pair.pc1.close();
+		if (!waitFor([&]() { return pair.pc1.state() == PeerConnection::State::Closed; }))
+			return TestResult(false, "The sender did not close");
+
+		pair.pc2.setReceivePaused(false);
+		if (!waitFor([&]() { return pair.pc2.state() == PeerConnection::State::Closed; }))
+			return TestResult(false, "The receiver did not close");
+		if (pair.received != messagesCount || receivedBeforeState != messagesCount)
+			return TestResult(false, "Messages were lost or reported after the state change");
+		if (!pair.ordered)
+			return TestResult(false, "Messages were delivered out of order");
+	}
+
+	return TestResult(true);
+}

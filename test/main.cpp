@@ -31,6 +31,7 @@ TestResult test_reliability();
 TestResult test_unread_messages();
 TestResult test_receive_paused();
 TestResult test_receive_pause_race();
+TestResult test_receive_paused_remote_close();
 TestResult test_simulcast_sdp_generation();
 TestResult test_simulcast_sdp_parsing();
 TestResult test_turn_connectivity();
@@ -104,6 +105,7 @@ static const vector<Test> tests = {
     Test("WebRTC unread messages", test_unread_messages),
     Test("WebRTC paused receiver", test_receive_paused),
     Test("WebRTC pause during reception", test_receive_pause_race),
+    Test("WebRTC paused receiver and remote close", test_receive_paused_remote_close),
     Test("WebRTC simulcast SDP generation", test_simulcast_sdp_generation),
     Test("WebRTC simulcast SDP parsing", test_simulcast_sdp_parsing),
 #if RTC_ENABLE_MEDIA

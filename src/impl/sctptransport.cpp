@@ -451,7 +451,18 @@ void SctpTransport::resumeRecv() {
 		enqueueRecv();
 }
 
-bool SctpTransport::isRecvPaused() const { return mRecvPauseCount > 0 && !mClosing; }
+// Messages already acknowledged to the remote peer must be delivered even if it closes while
+// receiving is paused. This returns when they have been read, possibly by another thread.
+void SctpTransport::drainRecv() {
+	if (mClosing)
+		return;
+
+	mDraining = true;
+	++mPendingRecvCount;
+	doRecv();
+}
+
+bool SctpTransport::isRecvPaused() const { return mRecvPauseCount > 0 && !mClosing && !mDraining; }
 
 unsigned int SctpTransport::maxStream() const {
 	unsigned int streamsCount = mNegotiatedStreamsCount.value_or(MAX_SCTP_STREAMS_COUNT);
@@ -471,6 +482,7 @@ void SctpTransport::incoming(message_ptr message) {
 		return;
 
 	if (!message) {
+		drainRecv();
 		PLOG_INFO << "SCTP disconnected";
 		changeState(State::Disconnected);
 		recv(nullptr);
@@ -493,7 +505,8 @@ void SctpTransport::doRecv() {
 	std::lock_guard lock(mRecvMutex);
 	--mPendingRecvCount;
 	try {
-		while (state() != State::Disconnected && state() != State::Failed && !isRecvPaused()) {
+		while ((mDraining || (state() != State::Disconnected && state() != State::Failed)) &&
+		       !isRecvPaused()) {
 			const size_t bufferSize = 65536;
 			byte buffer[bufferSize];
 			socklen_t fromlen = 0;
@@ -896,7 +909,7 @@ void SctpTransport::processNotification(const union sctp_notification *notify, s
 				PLOG_INFO << "SCTP disconnected";
 				changeState(State::Disconnected);
 				recv(nullptr);
-			} else {
+			} else if (state() != State::Disconnected) {
 				PLOG_ERROR << "SCTP connection failed";
 				changeState(State::Failed);
 			}

@@ -85,6 +85,7 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 
 	bool negotiationNeeded() const;
 	void setReceivePaused(bool paused);
+	void drainReceived();
 
 	void setMediaHandler(shared_ptr<MediaHandler> handler);
 	shared_ptr<MediaHandler> getMediaHandler() const;

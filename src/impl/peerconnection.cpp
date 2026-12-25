@@ -95,6 +95,7 @@ void PeerConnection::close() {
 }
 
 void PeerConnection::remoteClose() {
+	drainReceived();
 	close();
 	if (state.load() != State::Closed) {
 		// Close data channels and tracks asynchronously
@@ -103,6 +104,16 @@ void PeerConnection::remoteClose() {
 
 		closeTransports();
 	}
+}
+
+// Reads the messages that were received before the connection ended but not yet delivered, because
+// receiving was paused. This must happen before the state change is reported.
+void PeerConnection::drainReceived() {
+	if (closing)
+		return;
+
+	if (auto transport = std::atomic_load(&mSctpTransport))
+		transport->drainRecv();
 }
 
 void PeerConnection::setReceivePaused(bool paused) {
@@ -190,8 +201,12 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 						    break;
 					    case IceTransport::State::Failed:
 						    changeIceState(IceState::Failed);
-						    changeState(State::Failed);
-						    mProcessor.enqueue(&PeerConnection::remoteClose, shared_from_this());
+						    // Reading messages here could deadlock with a send in the ICE agent
+						    mProcessor.enqueue([self = shared_from_this()]() {
+							    self->drainReceived();
+							    self->changeState(State::Failed);
+							    self->remoteClose();
+						    });
 						    break;
 					    case IceTransport::State::Disconnected:
 						    changeIceState(IceState::Disconnected);
@@ -223,9 +238,12 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 		    });
 
 		transport->onIceUpdate = [weak = weak_from_this()](rtc::PeerConnection::IceUpdate update) {
-			if (auto self = weak.lock())
+			if (auto self = weak.lock()) {
+				if (update.state == IceState::Failed)
+					self->mProcessor.enqueue(&PeerConnection::drainReceived, self);
 				self->mProcessor.enqueue(&PeerConnection::trigger<rtc::PeerConnection::IceUpdate>,
 				                         self, &self->iceUpdateCallback, std::move(update));
+			}
 		};
 		return emplaceTransport(this, &mIceTransport, std::move(transport));
 
@@ -273,10 +291,12 @@ shared_ptr<DtlsTransport> PeerConnection::initDtlsTransport() {
 						mProcessor.enqueue(&PeerConnection::openTracks, shared_from_this());
 						break;
 					case DtlsTransport::State::Failed:
+						drainReceived();
 						changeState(State::Failed);
 						mProcessor.enqueue(&PeerConnection::remoteClose, shared_from_this());
 						break;
 					case DtlsTransport::State::Disconnected:
+						drainReceived();
 						changeState(State::Disconnected);
 						mProcessor.enqueue(&PeerConnection::remoteClose, shared_from_this());
 						break;
