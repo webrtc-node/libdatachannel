@@ -97,7 +97,6 @@ protected:
 	static int GetTimerCallback(void *ctx);
 
 #else // OPENSSL
-	SSL_CTX *mCtx = NULL;
 	SSL *mSsl = NULL;
 	BIO *mInBio, *mOutBio;
 	std::mutex mSslMutex;
@@ -105,9 +104,12 @@ protected:
 	void handleTimeout();
 
 	static BIO_METHOD *BioMethods;
+	static SSL_CTX *Context;
 	static int TransportExIndex;
 	static std::mutex GlobalMutex;
 
+	static SSL_CTX *SharedContext();
+	static SSL_CTX *CreateContext();
 	static int CertificateCallback(int preverify_ok, X509_STORE_CTX *ctx);
 	static void InfoCallback(const SSL *ssl, int where, int ret);
 

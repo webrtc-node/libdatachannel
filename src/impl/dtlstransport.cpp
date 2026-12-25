@@ -714,6 +714,7 @@ int DtlsTransport::GetTimerCallback(void *ctx) {
 #else // OPENSSL
 
 BIO_METHOD *DtlsTransport::BioMethods = nullptr;
+SSL_CTX *DtlsTransport::Context = nullptr;
 int DtlsTransport::TransportExIndex = -1;
 std::mutex DtlsTransport::GlobalMutex;
 
@@ -740,6 +741,56 @@ void DtlsTransport::Cleanup() {
 	// Nothing to do
 }
 
+SSL_CTX *DtlsTransport::SharedContext() {
+	std::lock_guard lock(GlobalMutex);
+	if (!Context)
+		Context = CreateContext();
+
+	return Context;
+}
+
+SSL_CTX *DtlsTransport::CreateContext() {
+	unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> ctx(SSL_CTX_new(DTLS_method()), SSL_CTX_free);
+	if (!ctx)
+		throw std::runtime_error("Failed to create SSL context");
+
+	// RFC 8261: SCTP performs segmentation and reassembly based on the path MTU.
+	// Therefore, the DTLS layer MUST NOT use any compression algorithm.
+	// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
+	// RFC 8827: Implementations MUST NOT implement DTLS renegotiation
+	// See https://www.rfc-editor.org/rfc/rfc8827.html#section-6.5
+	SSL_CTX_set_options(ctx.get(), SSL_OP_NO_SSLv3 | SSL_OP_NO_COMPRESSION | SSL_OP_NO_QUERY_MTU |
+	                                   SSL_OP_NO_RENEGOTIATION);
+
+	// The context is shared, but every connection must verify its peer, so never resume a session
+	SSL_CTX_set_options(ctx.get(), SSL_OP_NO_TICKET);
+	SSL_CTX_set_session_cache_mode(ctx.get(), SSL_SESS_CACHE_OFF);
+
+	SSL_CTX_set_min_proto_version(ctx.get(), DTLS1_VERSION);
+	SSL_CTX_set_read_ahead(ctx.get(), 1);
+	SSL_CTX_set_quiet_shutdown(ctx.get(), 0); // send the close_notify alert
+	SSL_CTX_set_info_callback(ctx.get(), InfoCallback);
+
+	SSL_CTX_set_verify(ctx.get(), SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+	                   CertificateCallback);
+	SSL_CTX_set_verify_depth(ctx.get(), 1);
+
+	openssl::check(
+	    SSL_CTX_set_cipher_list(ctx.get(), "ALL:!SHA256:!SHA384:!aPSK:!ECDSA+SHA1:!ADH:!LOW:!EXP:!"
+	                                       "MD5:!3DES:!SSLv3:!TLSv1"),
+	    "Failed to set SSL priorities");
+
+#if OPENSSL_VERSION_NUMBER >= 0x30000000
+	openssl::check(SSL_CTX_set1_groups_list(ctx.get(), "P-256"), "Failed to set SSL groups");
+#else
+	auto ecdh = unique_ptr<EC_KEY, decltype(&EC_KEY_free)>(
+	    EC_KEY_new_by_curve_name(NID_X9_62_prime256v1), EC_KEY_free);
+	SSL_CTX_set_tmp_ecdh(ctx.get(), ecdh.get());
+#endif
+
+	return ctx.release();
+}
+
 DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr certificate,
                              optional<size_t> mtu,
                              CertificateFingerprint::Algorithm fingerprintAlgorithm,
@@ -755,48 +806,23 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
 		throw std::invalid_argument("DTLS certificate is null");
 
 	try {
-		mCtx = SSL_CTX_new(DTLS_method());
-		if (!mCtx)
-			throw std::runtime_error("Failed to create SSL context");
-
-		// RFC 8261: SCTP performs segmentation and reassembly based on the path MTU.
-		// Therefore, the DTLS layer MUST NOT use any compression algorithm.
-		// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
-		// RFC 8827: Implementations MUST NOT implement DTLS renegotiation
-		// See https://www.rfc-editor.org/rfc/rfc8827.html#section-6.5
-		SSL_CTX_set_options(mCtx, SSL_OP_NO_SSLv3 | SSL_OP_NO_COMPRESSION | SSL_OP_NO_QUERY_MTU |
-		                              SSL_OP_NO_RENEGOTIATION);
-
-		SSL_CTX_set_min_proto_version(mCtx, DTLS1_VERSION);
-		SSL_CTX_set_read_ahead(mCtx, 1);
-		SSL_CTX_set_quiet_shutdown(mCtx, 0); // send the close_notify alert
-		SSL_CTX_set_info_callback(mCtx, InfoCallback);
-
-		SSL_CTX_set_verify(mCtx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
-		                   CertificateCallback);
-		SSL_CTX_set_verify_depth(mCtx, 1);
-
-		openssl::check(SSL_CTX_set_cipher_list(mCtx, "ALL:!SHA256:!SHA384:!aPSK:!ECDSA+SHA1:!ADH:!LOW:!EXP:!MD5:!3DES:!SSLv3:!TLSv1"),
-		               "Failed to set SSL priorities");
-
-#if OPENSSL_VERSION_NUMBER >= 0x30000000
-		openssl::check(SSL_CTX_set1_groups_list(mCtx, "P-256"), "Failed to set SSL groups");
-#else
-		auto ecdh = unique_ptr<EC_KEY, decltype(&EC_KEY_free)>(
-		    EC_KEY_new_by_curve_name(NID_X9_62_prime256v1), EC_KEY_free);
-		SSL_CTX_set_tmp_ecdh(mCtx, ecdh.get());
-#endif
-
-		auto [x509, pkey] = mCertificate->credentials();
-		SSL_CTX_use_certificate(mCtx, x509);
-		SSL_CTX_use_PrivateKey(mCtx, pkey);
-		openssl::check(SSL_CTX_check_private_key(mCtx), "SSL local private key check failed");
-
-		mSsl = SSL_new(mCtx);
+		// The certificate belongs to the connection, the rest is the same for all of them
+		mSsl = SSL_new(SharedContext());
 		if (!mSsl)
 			throw std::runtime_error("Failed to create SSL instance");
 
 		SSL_set_ex_data(mSsl, TransportExIndex, this);
+
+		auto [x509, pkey] = mCertificate->credentials();
+		SSL_use_certificate(mSsl, x509);
+		SSL_use_PrivateKey(mSsl, pkey);
+		openssl::check(SSL_check_private_key(mSsl), "SSL local private key check failed");
+
+		// OpenSSL sizes its write buffers for the largest record, 16 KB by default, although a record
+		// never exceeds a datagram here
+		size_t maxFragment = std::clamp(mMtu.value_or(DEFAULT_MTU), size_t(4096),
+		                                size_t(SSL3_RT_MAX_PLAIN_LENGTH));
+		SSL_set_max_send_fragment(mSsl, long(maxFragment));
 
 		if (mIsClient)
 			SSL_set_connect_state(mSsl);
@@ -833,8 +859,6 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
 	} catch (...) {
 		if (mSsl)
 			SSL_free(mSsl);
-		if (mCtx)
-			SSL_CTX_free(mCtx);
 		throw;
 	}
 
@@ -848,7 +872,6 @@ DtlsTransport::~DtlsTransport() {
 
 	PLOG_DEBUG << "Destroying DTLS transport";
 	SSL_free(mSsl);
-	SSL_CTX_free(mCtx);
 }
 
 void DtlsTransport::start() {
