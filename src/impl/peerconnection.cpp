@@ -819,6 +819,9 @@ shared_ptr<DataChannel> PeerConnection::emplaceDataChannel(string label, DataCha
 	if (iceTransport && sctpTransport &&
 	    sctpTransport->state() == SctpTransport::State::Connected) {
 		assignDataChannels(iceTransport);
+		if (!channel->stream())
+			throw std::runtime_error("Too many DataChannels");
+
 		channel->open(sctpTransport);
 	}
 
@@ -844,6 +847,7 @@ uint16_t PeerConnection::maxDataChannelStream() const {
 }
 
 void PeerConnection::assignDataChannels(const shared_ptr<IceTransport> &iceTransport) {
+	std::vector<shared_ptr<DataChannel>> refused;
 	std::unique_lock lock(mDataChannelsMutex); // we are going to emplace
 
 	const uint16_t maxStream = maxDataChannelStream();
@@ -858,14 +862,12 @@ void PeerConnection::assignDataChannels(const shared_ptr<IceTransport> &iceTrans
 		// acting as the DTLS server, it MUST choose an odd one. See
 		// https://www.rfc-editor.org/rfc/rfc8832.html#section-6
 		uint16_t stream = (iceTransport->role() == Description::Role::Active) ? 0 : 1;
-		while (true) {
-			if (stream > maxStream)
-				throw std::runtime_error("Too many DataChannels");
-
-			if (mDataChannels.find(stream) == mDataChannels.end())
-				break;
-
+		while (stream <= maxStream && mDataChannels.find(stream) != mDataChannels.end())
 			stream += 2;
+
+		if (stream > maxStream) {
+			refused.push_back(std::move(channel));
+			continue;
 		}
 
 		PLOG_DEBUG << "Assigning stream " << stream << " to DataChannel";
@@ -875,6 +877,13 @@ void PeerConnection::assignDataChannels(const shared_ptr<IceTransport> &iceTrans
 	}
 
 	mUnassignedDataChannels.clear();
+	lock.unlock(); // we are going to call the closed callbacks
+
+	// The others must open even if there is no stream left for these
+	for (auto &channel : refused) {
+		PLOG_WARNING << "Too many DataChannels, closing one that has no stream";
+		channel->close();
+	}
 }
 
 void PeerConnection::iterateDataChannels(
