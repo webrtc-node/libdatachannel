@@ -99,12 +99,16 @@ void DataChannel::close() {
 	PLOG_VERBOSE << "Closing DataChannel";
 
 	shared_ptr<SctpTransport> transport;
+	bool wasClosed;
 	{
-		std::shared_lock lock(mMutex);
-		transport = mSctpTransport.lock();
+		std::unique_lock lock(mMutex);
+		wasClosed = mIsClosed.exchange(true);
+		// If the open message is being sent, open() resets the stream after it
+		if (!mSendingOpen)
+			transport = mSctpTransport.lock();
 	}
 
-	if (!mIsClosed.exchange(true)) {
+	if (!wasClosed) {
 		if (transport && mStream.has_value())
 			transport->closeStream(mStream.value());
 
@@ -278,6 +282,11 @@ OutgoingDataChannel::~OutgoingDataChannel() {}
 
 void OutgoingDataChannel::open(shared_ptr<SctpTransport> transport) {
 	std::unique_lock lock(mMutex);
+	// It can be closed from another thread just as SCTP connects. The remote peer must not learn
+	// of a channel that nobody will close.
+	if (mIsClosed)
+		return;
+
 	mSctpTransport = transport;
 
 	if (!mStream.has_value())
@@ -337,9 +346,26 @@ void OutgoingDataChannel::open(shared_ptr<SctpTransport> transport) {
 	std::copy(mLabel.begin(), mLabel.end(), end);
 	std::copy(mProtocol.begin(), mProtocol.end(), end + mLabel.size());
 
+	mSendingOpen = true;
 	lock.unlock();
 
-	transport->send(make_message(buffer.begin(), buffer.end(), Message::Control, mStream.value()));
+	auto finish = [&]() {
+		lock.lock();
+		mSendingOpen = false;
+		const bool closed = mIsClosed;
+		lock.unlock();
+		if (closed)
+			transport->closeStream(mStream.value());
+	};
+
+	try {
+		transport->send(
+		    make_message(buffer.begin(), buffer.end(), Message::Control, mStream.value()));
+	} catch (...) {
+		finish();
+		throw;
+	}
+	finish();
 }
 
 void OutgoingDataChannel::processOpenMessage(message_ptr) {

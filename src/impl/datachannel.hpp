@@ -65,6 +65,7 @@ protected:
 
 	std::atomic<bool> mIsOpen = false;
 	std::atomic<bool> mIsClosed = false;
+	bool mSendingOpen = false; // protected by mMutex
 
 private:
 	void updateRecvPause();
