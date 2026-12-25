@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <future>
 #include <iostream>
+#include <cstring>
+#include <numeric>
 #include <random>
 #include <sstream>
 #include <utility>
@@ -36,6 +38,14 @@ using namespace std::chrono_literals;
 using std::chrono::system_clock;
 
 namespace rtc::impl {
+
+#if !USE_NICE
+// What a single system call can send
+static const size_t MAX_BATCH_COUNT = 64;
+static const size_t MAX_BATCH_SIZE = 65000;
+
+static const size_t MIN_RECYCLED_MESSAGES = 4;
+#endif
 
 #if !USE_NICE // libjuice
 
@@ -559,12 +569,103 @@ bool IceTransport::send(message_ptr message) {
 	return outgoing(std::move(message));
 }
 
-bool IceTransport::outgoing(message_ptr message) {
+void IceTransport::beginBatch() {
+	std::lock_guard lock(mBatchMutex);
+	++mBatchDepth;
+}
+
+void IceTransport::endBatch() {
+	std::lock_guard lock(mBatchMutex);
+	if (--mBatchDepth == 0)
+		flushBatch();
+}
+
+bool IceTransport::flushBatch() {
+	// Requires mBatchMutex to be locked
+	if (mBatchSizes.empty())
+		return true;
+
 	// Explicit Congestion Notification takes the least-significant 2 bits of the DS field
-	int ds = int(message->dscp << 2);
-	return juice_send_diffserv(currentAgent().get(),
-	                           reinterpret_cast<const char *>(message->data()), message->size(),
-	                           ds) >= 0;
+	const int ds = int(mBatchDscp << 2);
+	const int count = int(mBatchSizes.size());
+	const int sent =
+	    juice_send_batch(currentAgent().get(), mBatch.data(), mBatchSizes.data(), count, ds);
+	if (sent < 0 || sent >= count) {
+		mBatchSizes.clear();
+		mBatchSize = 0;
+		return sent >= 0;
+	}
+
+	// The socket buffer is full. Keep the rest, so the congestion control does not see a loss. The
+	// acknowledgements of the datagrams in the socket buffer lead to the next attempt.
+	const size_t sentSize =
+	    std::accumulate(mBatchSizes.begin(), mBatchSizes.begin() + sent, size_t(0));
+	std::copy(mBatch.begin() + sentSize, mBatch.begin() + mBatchSize, mBatch.begin());
+	mBatchSizes.erase(mBatchSizes.begin(), mBatchSizes.begin() + sent);
+	mBatchSize -= sentSize;
+	return false;
+}
+
+bool IceTransport::outgoing(message_ptr message) {
+	return sendDatagram(message->data(), message->size(), message->dscp);
+}
+
+bool IceTransport::sendDatagram(const byte *data, size_t size, unsigned int dscp) {
+	auto s = state();
+	if (s != State::Connected && s != State::Completed)
+		return false;
+
+	std::lock_guard lock(mBatchMutex);
+
+	if (!mBatchSizes.empty() &&
+	    (mBatchDscp != dscp || mBatchSizes.size() >= MAX_BATCH_COUNT ||
+	     mBatchSize + size > MAX_BATCH_SIZE) &&
+	    !flushBatch())
+		return false;
+
+	if ((mBatchDepth == 0 && mBatchSizes.empty()) || size > MAX_BATCH_SIZE) {
+		int ds = int(dscp << 2);
+		return juice_send_diffserv(currentAgent().get(),
+		                           reinterpret_cast<const char *>(data), size,
+		                           ds) >= 0;
+	}
+
+	if (mBatch.size() < mBatchSize + size)
+		mBatch.resize(std::max(mBatchSize + size, std::min(2 * mBatch.size(), MAX_BATCH_SIZE)));
+
+	std::memcpy(mBatch.data() + mBatchSize, data, size);
+	mBatchSize += size;
+	mBatchSizes.push_back(uint16_t(size));
+	mBatchDscp = dscp;
+	if (mBatchDepth == 0)
+		flushBatch();
+
+	return true;
+}
+
+void IceTransport::recycle(message_vector &messages) {
+	// Few messages at a time do not need it, and quiet connections should not hold memory
+	if (messages.size() < MIN_RECYCLED_MESSAGES) {
+		messages.clear();
+		return;
+	}
+	std::lock_guard lock(mRecycledMutex);
+	mRecycled.swap(messages);
+	messages.clear();
+}
+
+message_ptr IceTransport::makeIncoming(const byte *data, size_t size) {
+	if (mSpare.empty()) {
+		std::lock_guard lock(mRecycledMutex);
+		mSpare.swap(mRecycled);
+	}
+	if (mSpare.empty())
+		return make_message(data, data + size);
+
+	message_ptr message = std::move(mSpare.back());
+	mSpare.pop_back();
+	message->assign(data, data + size);
+	return message;
 }
 
 void IceTransport::changeGatheringState(GatheringState state) {
@@ -680,7 +781,7 @@ void IceTransport::RecvCallback(juice_agent_t *, const char *data, size_t size, 
 	try {
 		PLOG_VERBOSE << "Incoming size=" << size;
 		auto b = reinterpret_cast<const byte *>(data);
-		iceTransport->incoming(make_message(b, b + size));
+		iceTransport->incoming(iceTransport->makeIncoming(b, size));
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
 	}

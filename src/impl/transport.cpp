@@ -67,6 +67,29 @@ void Transport::stop() { unregisterIncoming(); }
 
 bool Transport::send(message_ptr message) { return outgoing(std::move(message)); }
 
+bool Transport::sendDatagram(const byte *data, size_t size, unsigned int dscp) {
+	auto message = make_message(data, data + size);
+	message->dscp = dscp;
+	return send(std::move(message));
+}
+
+void Transport::beginBatch() {
+	if (mLower)
+		mLower->beginBatch();
+}
+
+void Transport::endBatch() {
+	if (mLower)
+		mLower->endBatch();
+}
+
+void Transport::recycle(message_vector &messages) { messages.clear(); }
+
+void Transport::recycleIncoming(message_vector &messages) {
+	if (mLower)
+		mLower->recycle(messages);
+}
+
 void Transport::recv(message_ptr message) {
 	try {
 		std::unique_lock lock(mPendingMutex);
@@ -102,6 +125,10 @@ bool Transport::outgoing(message_ptr message) {
 		return mLower->send(std::move(message));
 	else
 		return false;
+}
+
+bool Transport::outgoingDatagram(const byte *data, size_t size, unsigned int dscp) {
+	return mLower && mLower->sendDatagram(data, size, dscp);
 }
 
 } // namespace rtc::impl

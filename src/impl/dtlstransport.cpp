@@ -32,6 +32,9 @@ using namespace std::chrono;
 
 namespace rtc::impl {
 
+// Datagrams processed before the answers to them are sent
+[[maybe_unused]] static const int MAX_INCOMING_BATCH = 32;
+
 // A datagram that arrives alone is processed by the thread that received it, because waking a
 // thread of the pool often takes longer than processing the datagram. With more to do, that thread
 // goes on receiving and leaves the datagrams to the pool.
@@ -1022,16 +1025,20 @@ void DtlsTransport::stop() {
 }
 
 bool DtlsTransport::send(message_ptr message) {
-	if (!message || state() != State::Connected)
+	return message && sendDatagram(message->data(), message->size(), message->dscp);
+}
+
+bool DtlsTransport::sendDatagram(const byte *data, size_t size, unsigned int dscp) {
+	if (state() != State::Connected)
 		return false;
 
-	PLOG_VERBOSE << "Send size=" << message->size();
+	PLOG_VERBOSE << "Send size=" << size;
 
 	int ret, err;
 	{
 		std::lock_guard lock(mSslMutex);
-		mCurrentDscp = message->dscp;
-		ret = SSL_write(mSsl, message->data(), int(message->size()));
+		mCurrentDscp = dscp;
+		ret = SSL_write(mSsl, data, int(size));
 		err = SSL_get_error(mSsl, ret);
 	}
 
@@ -1079,13 +1086,11 @@ void DtlsTransport::processIncoming() {
 		return;
 
 	try {
-		const size_t bufferSize = 4096;
-		byte buffer[bufferSize];
-
-		// Process pending messages
-		while (mIncomingQueue.running()) {
-			auto next = mIncomingQueue.pop();
-			if (!next) {
+		message_vector processed;
+		bool open = true;
+		while (open && mIncomingQueue.running()) {
+			auto pending = mIncomingQueue.popAll();
+			if (pending.empty()) {
 				// No more messages pending, handle timeout if connecting
 				if (state() == State::Connecting)
 					handleTimeout();
@@ -1093,64 +1098,20 @@ void DtlsTransport::processIncoming() {
 				return;
 			}
 
-			message_ptr message = std::move(*next);
-			if (demuxMessage(message))
-				continue;
+			while (open && !pending.empty()) {
+				// The answers to a few datagrams, for instance acknowledgements, are sent together
+				BatchScope batch(*this);
+				for (int i = 0; i < MAX_INCOMING_BATCH && open && !pending.empty(); ++i) {
+					message_ptr message = std::move(pending.front());
+					pending.pop();
+					if (demuxMessage(message))
+						continue;
 
-			bool incomingWritten = false;
-			if (state() == State::Connecting) {
-				// Continue the handshake
-				int ret, err;
-				{
-					std::lock_guard lock(mSslMutex);
-					BIO_write(mInBio, message->data(), int(message->size()));
-					incomingWritten = true;
-					ret = SSL_do_handshake(mSsl);
-					err = SSL_get_error(mSsl, ret);
-				}
-
-				if (openssl::check_error(err, "Handshake failed", mSsl)) {
-					// RFC 8261: DTLS MUST support sending messages larger than the current path MTU
-					// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
-					{
-						std::lock_guard lock(mSslMutex);
-						SSL_set_mtu(mSsl, bufferSize + 1);
-					}
-
-					PLOG_INFO << "DTLS handshake finished";
-					postHandshake();
-					changeState(State::Connected);
+					open = processDatagram(*message);
+					processed.push_back(std::move(message));
 				}
 			}
-
-			if (state() == State::Connected) {
-				// OpenSSL keeps the records that arrive before the end of the handshake, so there
-				// can be more than one to read
-				int ret, err;
-				bool pending;
-				do {
-					{
-						std::lock_guard lock(mSslMutex);
-						if (!incomingWritten)
-							BIO_write(mInBio, message->data(), int(message->size()));
-						incomingWritten = true;
-						ret = SSL_read(mSsl, buffer, bufferSize);
-						err = SSL_get_error(mSsl, ret);
-						pending = ret > 0 && (SSL_has_pending(mSsl) || BIO_pending(mInBio) > 0);
-					}
-
-					if (err == SSL_ERROR_ZERO_RETURN)
-						break;
-
-					if (openssl::check_error(err))
-						recv(make_message(buffer, buffer + ret));
-				} while (pending);
-
-				if (err == SSL_ERROR_ZERO_RETURN) {
-					PLOG_DEBUG << "TLS connection cleanly closed";
-					break;
-				}
-			}
+			recycleIncoming(processed);
 		}
 
 		std::lock_guard lock(mSslMutex);
@@ -1168,6 +1129,68 @@ void DtlsTransport::processIncoming() {
 		PLOG_ERROR << "DTLS handshake failed";
 		changeState(State::Failed);
 	}
+}
+
+bool DtlsTransport::processDatagram(const Message &message) {
+	const size_t bufferSize = 4096;
+	bool written = false;
+	if (state() == State::Connecting) {
+		// Continue the handshake
+		int ret, err;
+		{
+			std::lock_guard lock(mSslMutex);
+			BIO_write(mInBio, message.data(), int(message.size()));
+			written = true;
+			ret = SSL_do_handshake(mSsl);
+			err = SSL_get_error(mSsl, ret);
+		}
+
+		if (openssl::check_error(err, "Handshake failed", mSsl)) {
+			// RFC 8261: DTLS MUST support sending messages larger than the current path MTU
+			// See https://www.rfc-editor.org/rfc/rfc8261.html#section-5
+			{
+				std::lock_guard lock(mSslMutex);
+				SSL_set_mtu(mSsl, bufferSize + 1);
+			}
+
+			PLOG_INFO << "DTLS handshake finished";
+			postHandshake();
+			changeState(State::Connected);
+		}
+	}
+
+	if (state() != State::Connected)
+		return true;
+
+	// OpenSSL keeps the records that arrive before the end of the handshake, so there can be more
+	// than one to read
+	byte buffer[bufferSize];
+	bool pending = true;
+	while (pending) {
+		int ret, err;
+		{
+			std::lock_guard lock(mSslMutex);
+			if (!std::exchange(written, true))
+				BIO_write(mInBio, message.data(), int(message.size()));
+			ret = SSL_read(mSsl, buffer, bufferSize);
+			err = SSL_get_error(mSsl, ret);
+			pending = ret > 0 && (SSL_has_pending(mSsl) || BIO_pending(mInBio) > 0);
+		}
+
+		if (err == SSL_ERROR_ZERO_RETURN) {
+			PLOG_DEBUG << "TLS connection cleanly closed";
+			return false;
+		}
+
+		if (openssl::check_error(err)) {
+			if (mDecrypted.use_count() != 1) // the layer above usually does not keep it
+				mDecrypted = make_message(0);
+
+			mDecrypted->assign(buffer, buffer + ret);
+			recv(mDecrypted);
+		}
+	}
+	return true;
 }
 
 void DtlsTransport::handleTimeout() {
@@ -1249,7 +1272,8 @@ int DtlsTransport::BioMethodWrite(BIO *bio, const char *in, int inl) {
 	if (!transport)
 		return -1;
 	auto b = reinterpret_cast<const byte *>(in);
-	transport->outgoing(make_message(b, b + inl));
+	transport->mOutgoingResult =
+	    transport->outgoingDatagram(b, size_t(inl), transport->mCurrentDscp);
 	return inl; // can't fail
 }
 

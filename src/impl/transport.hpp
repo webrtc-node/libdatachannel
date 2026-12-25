@@ -40,12 +40,36 @@ public:
 	virtual void start();
 	virtual void stop();
 	virtual bool send(message_ptr message);
+	virtual bool sendDatagram(const byte *data, size_t size, unsigned int dscp); // same, no allocation
+
+	// Between these calls, the lowest transport may hold messages back to send several at once.
+	// They can be nested and called from different threads.
+	virtual void beginBatch();
+	virtual void endBatch();
+
+	// Takes messages back from the transport above and clears the vector
+	virtual void recycle(message_vector &messages);
+
+	class BatchScope {
+	public:
+		explicit BatchScope(Transport &transport) : mTransport(transport) {
+			mTransport.beginBatch();
+		}
+		~BatchScope() { mTransport.endBatch(); }
+		BatchScope(const BatchScope &) = delete;
+		BatchScope &operator=(const BatchScope &) = delete;
+
+	private:
+		Transport &mTransport;
+	};
 
 protected:
 	void recv(message_ptr message);
 	void changeState(State state);
 	virtual void incoming(message_ptr message);
 	virtual bool outgoing(message_ptr message);
+	void recycleIncoming(message_vector &messages);
+	bool outgoingDatagram(const byte *data, size_t size, unsigned int dscp);
 
 private:
 	const init_token mInitToken = Init::Instance().token();

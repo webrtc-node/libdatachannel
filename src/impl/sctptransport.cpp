@@ -397,6 +397,7 @@ void SctpTransport::connect() {
 
 bool SctpTransport::send(message_ptr message) {
 	std::lock_guard lock(mSendMutex);
+	BatchScope batch(*this);
 	if (state() != State::Connected)
 		return false;
 
@@ -516,6 +517,8 @@ void SctpTransport::incoming(message_ptr message) {
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
 
+	BatchScope batch(*this);
+
 	// Upcalls must not call back into usrsctp, but this thread can handle them as soon as the packet
 	// is processed. Handing them to another thread would cost a wakeup for each packet, and both
 	// threads would then compete for the locks of the association.
@@ -531,13 +534,6 @@ void SctpTransport::incoming(message_ptr message) {
 		recvInline();
 	if (upcalls.write)
 		flushInline();
-}
-
-bool SctpTransport::outgoing(message_ptr message) {
-	// Set recommended medium-priority DSCP value
-	// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
-	message->dscp = 10; // AF11: Assured Forwarding class 1, low drop probability
-	return Transport::outgoing(std::move(message));
 }
 
 void SctpTransport::doRecv() {
@@ -634,6 +630,7 @@ int SctpTransport::readMessages(int limit) {
 
 void SctpTransport::doFlush() {
 	std::lock_guard lock(mSendMutex);
+	BatchScope batch(*this);
 	--mPendingFlushCount;
 	try {
 		trySendQueue();
@@ -891,7 +888,10 @@ int SctpTransport::handleWrite(byte *data, size_t len, uint8_t /*tos*/,
 		std::unique_lock lock(mWriteMutex);
 		PLOG_VERBOSE << "Handle write, len=" << len;
 
-		if (!outgoing(make_message(data, data + len)))
+		// Set recommended medium-priority DSCP value
+		// See https://www.rfc-editor.org/rfc/rfc8837.html#section-5
+		const unsigned int dscp = 10; // AF11: Assured Forwarding class 1, low drop probability
+		if (!outgoingDatagram(data, len, dscp))
 			return -1;
 
 		mWritten = true;

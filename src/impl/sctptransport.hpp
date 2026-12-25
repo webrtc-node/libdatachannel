@@ -85,7 +85,6 @@ private:
 	void connect();
 	void shutdown();
 	void incoming(message_ptr message) override;
-	bool outgoing(message_ptr message) override;
 
 	void doRecv();
 	void recvInline();

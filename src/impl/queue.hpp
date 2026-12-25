@@ -36,6 +36,7 @@ public:
 	void push(T element);
 	bool tryPush(T element);
 	optional<T> pop();
+	std::queue<T> popAll();
 	optional<T> peek();
 	optional<T> exchange(T element);
 
@@ -118,6 +119,15 @@ template <typename T> optional<T> Queue<T>::pop() {
 	mQueue.pop();
 	mPushCondition.notify_one();
 	return element;
+}
+
+template <typename T> std::queue<T> Queue<T>::popAll() {
+	std::unique_lock lock(mMutex);
+	std::queue<T> elements;
+	elements.swap(mQueue);
+	mAmount = 0;
+	mPushCondition.notify_all();
+	return elements;
 }
 
 template <typename T> optional<T> Queue<T>::peek() {

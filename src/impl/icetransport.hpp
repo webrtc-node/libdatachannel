@@ -81,6 +81,13 @@ public:
 
 	bool send(message_ptr message) override; // false if dropped
 
+#if !USE_NICE
+	bool sendDatagram(const byte *data, size_t size, unsigned int dscp) override;
+	void beginBatch() override;
+	void endBatch() override;
+	void recycle(message_vector &messages) override;
+#endif
+
 	bool getSelectedCandidatePair(Candidate *local, Candidate *remote);
 
 private:
@@ -126,6 +133,22 @@ private:
 	std::vector<IceServer> mIceServers;
 	optional<std::pair<string, string>> mIceAttributes; // set by the user
 	std::mutex mConfigurationMutex;
+
+	// Outgoing datagrams, stored one after another
+	std::mutex mBatchMutex;
+	int mBatchDepth = 0;
+	unsigned int mBatchDscp = 0;
+	size_t mBatchSize = 0;
+	std::vector<char> mBatch;
+	std::vector<uint16_t> mBatchSizes;
+	bool flushBatch(); // false if some remain
+
+	// Received messages to use again. Allocating here and freeing in the thread that reads them would
+	// make both threads compete for the allocator.
+	std::mutex mRecycledMutex;
+	message_vector mRecycled;
+	message_vector mSpare; // only used by the thread that receives
+	message_ptr makeIncoming(const byte *data, size_t size);
 	// libjuice only locks an agent once it is gathering. Until then, resolver threads adding
 	// remote candidates must be kept apart from each other and from the signaling thread.
 	mutable std::mutex mAgentMutex;

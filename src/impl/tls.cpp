@@ -238,7 +238,8 @@ string want_string(int want) {
 // Return false on recoverable error
 bool check_error(int err, const string &message, const SSL *ssl) {
 	unsigned long last_error = ERR_peek_last_error();
-	ERR_clear_error();
+	if (last_error != 0)
+		ERR_clear_error(); // slow even if there is no error
 
 	if (err == SSL_ERROR_NONE)
 		return true;

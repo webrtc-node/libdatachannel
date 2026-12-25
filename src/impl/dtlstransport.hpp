@@ -112,7 +112,11 @@ protected:
 	BIO *mInBio, *mOutBio;
 	std::mutex mSslMutex;
 
+	bool sendDatagram(const byte *data, size_t size, unsigned int dscp) override;
+	bool processDatagram(const Message &message); // false if the peer closed the connection
 	void handleTimeout();
+
+	message_ptr mDecrypted;
 
 	static BIO_METHOD *BioMethods;
 	static SSL_CTX *Context;
