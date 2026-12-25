@@ -81,6 +81,9 @@ struct OutgoingDataChannel final : public DataChannel {
 
 	void open(shared_ptr<SctpTransport> transport) override;
 	void processOpenMessage(message_ptr message) override;
+
+private:
+	bool mOpenSent = false; // protected by mMutex
 };
 
 struct IncomingDataChannel final : public DataChannel {

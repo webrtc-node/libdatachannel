@@ -17,6 +17,7 @@
 #include "rtc/track.hpp"
 
 #include <algorithm>
+#include <utility>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -281,6 +282,11 @@ void OutgoingDataChannel::open(shared_ptr<SctpTransport> transport) {
 
 	if (!mStream.has_value())
 		throw std::runtime_error("DataChannel has no stream assigned");
+
+	// A channel created just as SCTP connects is opened from both threads. The remote peer closes
+	// the channel when it gets a second open message.
+	if (std::exchange(mOpenSent, true))
+		return;
 
 	uint8_t channelType;
 	uint32_t reliabilityParameter;
