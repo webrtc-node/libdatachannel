@@ -150,3 +150,38 @@ TestResult test_receive_paused() {
 
 	return TestResult(true);
 }
+
+// A pause can begin while the transport reads a message. It must still be delivered.
+TestResult test_receive_pause_race() {
+	InitLogger(LogLevel::Warning);
+
+	Pair pair;
+	if (!waitFor([&]() { return pair.isOpen(); }))
+		return TestResult(false, "DataChannels are not open");
+
+	const int messagesCount = 4000;
+	const size_t messageSize = 16 * 1024;
+	pair.receiver->onMessage([&pair, messageSize](message_variant message) {
+		const auto &data = get<binary>(message);
+		if (data.size() != messageSize || int(data[0]) != pair.received % 256)
+			pair.ordered = false;
+		++pair.received;
+	});
+	for (int i = 0; i < messagesCount; ++i)
+		pair.sender->send(binary(messageSize, byte(i % 256)));
+
+	bool complete = false;
+	for (int i = 0; i < 100000 && !complete; ++i) {
+		pair.pc2.setReceivePaused(true);
+		this_thread::sleep_for(50us);
+		pair.pc2.setReceivePaused(false);
+		this_thread::sleep_for(100us);
+		complete = pair.received == messagesCount;
+	}
+	if (!pair.ordered)
+		return TestResult(false, "Messages were lost, truncated or reordered");
+	if (!waitFor([&]() { return pair.received == messagesCount; }))
+		return TestResult(false, "Messages were lost while toggling the pause");
+
+	return TestResult(true);
+}

@@ -528,8 +528,9 @@ void SctpTransport::doRecv() {
 					processNotification(n, notification.size());
 				}
 
-			} else if (mRecvPauseCount > 0) {
-				// Closing while paused: nobody will read the message
+			} else if (mClosing && mRecvPauseCount > 0) {
+				// Closing while paused: nobody will read the message. Without closing, the
+				// pause started after this message was read, so it must still be delivered.
 				mPartialMessage.clear();
 
 			} else {
