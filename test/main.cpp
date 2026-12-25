@@ -27,6 +27,7 @@ TestResult test_remote_candidate_after_close();
 TestResult test_dtls_startup_after_remote_description();
 TestResult test_pem();
 TestResult test_negotiated();
+TestResult test_negotiated_open_order();
 TestResult test_reliability();
 TestResult test_unread_messages();
 TestResult test_receive_paused();
@@ -101,6 +102,7 @@ static const vector<Test> tests = {
     // TODO: Temporarily disabled as the Open Relay TURN server is unreliable
     // Test("WebRTC TURN connectivity", test_turn_connectivity),
     Test("WebRTC negotiated DataChannel", test_negotiated),
+    Test("WebRTC negotiated DataChannel open order", test_negotiated_open_order),
     Test("WebRTC reliability mode", test_reliability),
     Test("WebRTC unread messages", test_unread_messages),
     Test("WebRTC paused receiver", test_receive_paused),

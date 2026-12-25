@@ -98,3 +98,63 @@ TestResult test_negotiated() {
 
 	return TestResult(true);
 }
+
+// Messages can arrive on another thread while the open callback is still running
+TestResult test_negotiated_open_order() {
+	InitLogger(LogLevel::Warning);
+
+	Configuration config;
+	config.disableAutoNegotiation = true;
+	PeerConnection pc1(config);
+	PeerConnection pc2(config);
+
+	pc1.onLocalDescription([&pc2](Description sdp) {
+		pc2.setRemoteDescription(string(sdp));
+		pc2.setLocalDescription(); // Make the answer
+	});
+	pc1.onLocalCandidate(
+	    [&pc2](Candidate candidate) { pc2.addRemoteCandidate(string(candidate)); });
+	pc2.onLocalDescription([&pc1](Description sdp) { pc1.setRemoteDescription(string(sdp)); });
+	pc2.onLocalCandidate(
+	    [&pc1](Candidate candidate) { pc1.addRemoteCandidate(string(candidate)); });
+
+	DataChannelInit init;
+	init.negotiated = true;
+	init.id = 1;
+	auto sender = pc1.createDataChannel("order", init);
+	auto receiver = pc2.createDataChannel("order", init);
+
+	const int count = 100;
+	std::atomic<bool> opened = false;
+	std::atomic<int> early = 0, received = 0;
+	receiver->onOpen([&opened]() {
+		this_thread::sleep_for(500ms);
+		opened = true;
+	});
+	receiver->onMessage([&](const variant<binary, string> &) {
+		if (!opened)
+			++early;
+		++received;
+	});
+	sender->onOpen([&sender]() {
+		for (int i = 0; i < count; ++i)
+			sender->send("message");
+	});
+
+	pc1.setLocalDescription();
+
+	int attempts = 100;
+	while (received < count && attempts--)
+		this_thread::sleep_for(100ms);
+
+	pc1.close();
+	pc2.close();
+
+	if (received != count)
+		return TestResult(false, "Messages are missing");
+
+	if (early > 0)
+		return TestResult(false, "Messages arrived before the open callback returned");
+
+	return TestResult(true);
+}

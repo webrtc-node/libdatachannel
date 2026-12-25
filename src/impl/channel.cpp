@@ -12,12 +12,17 @@
 namespace rtc::impl {
 
 void Channel::triggerOpen() {
-	mOpenTriggered = true;
+	const unsigned int resets = mOpenResets;
 	try {
 		openCallback();
 	} catch (const std::exception &e) {
 		PLOG_WARNING << "Uncaught exception in callback: " << e.what();
 	}
+	// Only now, as another thread can deliver messages from here on. The callback may have reset
+	// itself, then the channel is triggered again.
+	if (mOpenResets == resets)
+		mOpenTriggered = true;
+
 	flushPendingMessages();
 }
 
@@ -80,11 +85,13 @@ void Channel::flushPendingMessages() {
 }
 
 void Channel::resetOpenCallback() {
+	++mOpenResets;
 	mOpenTriggered = false;
 	openCallback = nullptr;
 }
 
 void Channel::resetCallbacks() {
+	++mOpenResets;
 	mOpenTriggered = false;
 	openCallback = nullptr;
 	closedCallback = nullptr;

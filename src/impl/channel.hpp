@@ -45,7 +45,8 @@ struct Channel {
 	std::atomic<size_t> bufferedAmountLowThreshold = 0;
 
 protected:
-	std::atomic<bool> mOpenTriggered = false;
+	std::atomic<bool> mOpenTriggered = false; // the open callback has returned
+	std::atomic<unsigned int> mOpenResets = 0;
 
 	// Held across receive + callback so delivery order equals queue order
 	std::recursive_mutex mFlushMutex;
