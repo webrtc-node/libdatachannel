@@ -144,6 +144,24 @@ public:
 	size_t bytesSent();
 	size_t bytesReceived();
 	optional<std::chrono::milliseconds> rtt();
+
+	// Counts the packets handed to and received from ICE, without STUN and TURN
+	struct TransportStats {
+		uint64_t packetsSent = 0;
+		uint64_t bytesSent = 0;
+		uint64_t packetsReceived = 0;
+		uint64_t bytesReceived = 0;
+	};
+	optional<TransportStats> transportStats();
+
+	// Describes the DTLS connection once the handshake is finished (OpenSSL only)
+	struct DtlsParameters {
+		bool isClient = false;
+		uint16_t version = 0; // as in the record header
+		string cipher;        // name in the IANA registry
+		binary remoteCertificate; // DER
+	};
+	optional<DtlsParameters> dtlsParameters();
 };
 
 RTC_CPP_EXPORT std::ostream &operator<<(std::ostream &out, PeerConnection::State state);

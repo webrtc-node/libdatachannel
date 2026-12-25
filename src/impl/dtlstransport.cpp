@@ -141,6 +141,19 @@ void DtlsTransport::enqueueRecv() {
 	});
 }
 
+rtc::PeerConnection::TransportStats DtlsTransport::stats() const {
+	rtc::PeerConnection::TransportStats result;
+	result.packetsSent = mPacketsSent;
+	result.bytesSent = mBytesSent;
+	result.packetsReceived = mPacketsReceived;
+	result.bytesReceived = mBytesReceived;
+	return result;
+}
+
+#if USE_GNUTLS || USE_MBEDTLS
+optional<rtc::PeerConnection::DtlsParameters> DtlsTransport::parameters() { return nullopt; }
+#endif
+
 #if USE_GNUTLS
 
 void DtlsTransport::Init() {
@@ -267,6 +280,8 @@ void DtlsTransport::incoming(message_ptr message) {
 	}
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
+	mPacketsReceived.fetch_add(1, std::memory_order_relaxed);
+	mBytesReceived.fetch_add(message->size(), std::memory_order_relaxed);
 	if (mIncomingQueue.tryPush(std::move(message))) {
 		processRecv();
 	} else {
@@ -277,7 +292,12 @@ void DtlsTransport::incoming(message_ptr message) {
 bool DtlsTransport::outgoing(message_ptr message) {
 	message->dscp = mCurrentDscp;
 
+	const size_t size = message->size();
 	bool result = Transport::outgoing(std::move(message));
+	if (result) {
+		mPacketsSent.fetch_add(1, std::memory_order_relaxed);
+		mBytesSent.fetch_add(size, std::memory_order_relaxed);
+	}
 	mOutgoingResult = result;
 	return result;
 }
@@ -603,6 +623,8 @@ void DtlsTransport::incoming(message_ptr message) {
 	}
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
+	mPacketsReceived.fetch_add(1, std::memory_order_relaxed);
+	mBytesReceived.fetch_add(message->size(), std::memory_order_relaxed);
 	if (mIncomingQueue.tryPush(std::move(message))) {
 		processRecv();
 	} else {
@@ -613,7 +635,12 @@ void DtlsTransport::incoming(message_ptr message) {
 bool DtlsTransport::outgoing(message_ptr message) {
 	message->dscp = mCurrentDscp;
 
+	const size_t size = message->size();
 	bool result = Transport::outgoing(std::move(message));
+	if (result) {
+		mPacketsSent.fetch_add(1, std::memory_order_relaxed);
+		mBytesSent.fetch_add(size, std::memory_order_relaxed);
+	}
 	mOutgoingResult = result;
 	return result;
 }
@@ -1024,6 +1051,28 @@ void DtlsTransport::stop() {
 	enqueueRecv();
 }
 
+optional<rtc::PeerConnection::DtlsParameters> DtlsTransport::parameters() {
+	if (state() != State::Connected)
+		return nullopt;
+
+	std::lock_guard lock(mSslMutex);
+	rtc::PeerConnection::DtlsParameters result;
+	result.isClient = mIsClient;
+	result.version = uint16_t(SSL_version(mSsl));
+	if (const SSL_CIPHER *cipher = SSL_get_current_cipher(mSsl))
+		if (const char *name = SSL_CIPHER_standard_name(cipher))
+			result.cipher = name;
+
+	unique_ptr<X509, decltype(&X509_free)> crt(SSL_get_peer_certificate(mSsl), X509_free);
+	const int size = crt ? i2d_X509(crt.get(), nullptr) : 0;
+	if (size > 0) {
+		result.remoteCertificate.resize(size_t(size));
+		auto *data = reinterpret_cast<unsigned char *>(result.remoteCertificate.data());
+		i2d_X509(crt.get(), &data);
+	}
+	return result;
+}
+
 bool DtlsTransport::send(message_ptr message) {
 	return message && sendDatagram(message->data(), message->size(), message->dscp);
 }
@@ -1056,6 +1105,8 @@ void DtlsTransport::incoming(message_ptr message) {
 	}
 
 	PLOG_VERBOSE << "Incoming size=" << message->size();
+	mPacketsReceived.fetch_add(1, std::memory_order_relaxed);
+	mBytesReceived.fetch_add(message->size(), std::memory_order_relaxed);
 	if (mIncomingQueue.tryPush(std::move(message))) {
 		processRecv();
 	} else {
@@ -1066,7 +1117,12 @@ void DtlsTransport::incoming(message_ptr message) {
 bool DtlsTransport::outgoing(message_ptr message) {
 	message->dscp = mCurrentDscp;
 
+	const size_t size = message->size();
 	bool result = Transport::outgoing(std::move(message));
+	if (result) {
+		mPacketsSent.fetch_add(1, std::memory_order_relaxed);
+		mBytesSent.fetch_add(size, std::memory_order_relaxed);
+	}
 	mOutgoingResult = result;
 	return result;
 }
@@ -1272,8 +1328,12 @@ int DtlsTransport::BioMethodWrite(BIO *bio, const char *in, int inl) {
 	if (!transport)
 		return -1;
 	auto b = reinterpret_cast<const byte *>(in);
-	transport->mOutgoingResult =
-	    transport->outgoingDatagram(b, size_t(inl), transport->mCurrentDscp);
+	const bool result = transport->outgoingDatagram(b, size_t(inl), transport->mCurrentDscp);
+	if (result) {
+		transport->mPacketsSent.fetch_add(1, std::memory_order_relaxed);
+		transport->mBytesSent.fetch_add(size_t(inl), std::memory_order_relaxed);
+	}
+	transport->mOutgoingResult = result;
 	return inl; // can't fail
 }
 

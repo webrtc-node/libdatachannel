@@ -488,6 +488,16 @@ optional<std::chrono::milliseconds> PeerConnection::rtt() {
 	return sctpTransport ? sctpTransport->rtt() : nullopt;
 }
 
+optional<PeerConnection::TransportStats> PeerConnection::transportStats() {
+	auto dtlsTransport = impl()->getDtlsTransport();
+	return dtlsTransport ? std::make_optional(dtlsTransport->stats()) : nullopt;
+}
+
+optional<PeerConnection::DtlsParameters> PeerConnection::dtlsParameters() {
+	auto dtlsTransport = impl()->getDtlsTransport();
+	return dtlsTransport ? dtlsTransport->parameters() : nullopt;
+}
+
 CertificateFingerprint PeerConnection::remoteFingerprint() {
 	return impl()->remoteFingerprint();
 }

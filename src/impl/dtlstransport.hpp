@@ -15,6 +15,8 @@
 #include "tls.hpp"
 #include "transport.hpp"
 
+#include "rtc/peerconnection.hpp"
+
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -48,6 +50,9 @@ public:
 	// Called by the thread that receives datagrams, after a round of receiving
 	static void ReceiveRoundDone();
 
+	rtc::PeerConnection::TransportStats stats() const;
+	optional<rtc::PeerConnection::DtlsParameters> parameters();
+
 protected:
 	virtual void incoming(message_ptr message) override;
 	virtual bool outgoing(message_ptr message) override;
@@ -73,6 +78,11 @@ protected:
 	std::mutex mRecvMutex;
 	std::atomic<unsigned int> mCurrentDscp = 0;
 	std::atomic<bool> mOutgoingResult = true;
+
+	std::atomic<uint64_t> mPacketsSent = 0;
+	std::atomic<uint64_t> mBytesSent = 0;
+	std::atomic<uint64_t> mPacketsReceived = 0;
+	std::atomic<uint64_t> mBytesReceived = 0;
 
 #if USE_GNUTLS
 	gnutls_session_t mSession;
