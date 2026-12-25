@@ -456,7 +456,8 @@ void SctpTransport::close() {
 		mProcessor.enqueue(&SctpTransport::flush, shared_from_this());
 	} else if (state() == State::Connecting) {
 		PLOG_DEBUG << "SCTP early shutdown";
-		if (usrsctp_shutdown(mSock, SHUT_RDWR)) {
+		// Not SHUT_RDWR, as it frees messages which another thread might be reading
+		if (usrsctp_shutdown(mSock, SHUT_WR)) {
 			if (errno == ENOTCONN) {
 				PLOG_VERBOSE << "SCTP already shut down";
 			} else {
