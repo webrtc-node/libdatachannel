@@ -132,9 +132,10 @@ void SctpTransport::SetSettings(const SctpSettings &s) {
 	    to_uint32(s.delayedSackTime.value_or(20ms).count()));
 
 	// RTO settings
-	// RFC 2988 recommends a 1s min RTO, which is very high, but TCP on Linux has a 200ms min RTO
+	// RFC 9260 recommends a 1s min RTO, which is very high for messages in real time. usrsctp asks
+	// for a SACK without delay or waits longer, so a delayed SACK does not cause a timeout.
 	usrsctp_sysctl_set_sctp_rto_min_default(
-	    to_uint32(s.minRetransmitTimeout.value_or(200ms).count()));
+	    to_uint32(s.minRetransmitTimeout.value_or(100ms).count()));
 	// Set only 10s as max RTO instead of 60s for shorter connection timeout
 	usrsctp_sysctl_set_sctp_rto_max_default(
 	    to_uint32(s.maxRetransmitTimeout.value_or(10000ms).count()));
