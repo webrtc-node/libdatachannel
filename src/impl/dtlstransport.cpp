@@ -846,6 +846,13 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
 DtlsTransport::~DtlsTransport() {
 	stop();
 
+	// The task which stop() enqueues can't run anymore, so if it didn't run in time, the peer has not
+	// been told yet that the connection is closed.
+	if (state() == State::Connected) {
+		std::lock_guard lock(mSslMutex);
+		SSL_shutdown(mSsl);
+	}
+
 	PLOG_DEBUG << "Destroying DTLS transport";
 	SSL_free(mSsl);
 	SSL_CTX_free(mCtx);
