@@ -421,7 +421,7 @@ Description IceTransport::getLocalDescription(Description::Type type) const {
 	// setup:actpass.
 	// See https://www.rfc-editor.org/rfc/rfc5763.html#section-5
 	Description desc(string(sdp), type,
-	                 type == Description::Type::Offer ? Description::Role::ActPass : mRole);
+	                 type == Description::Type::Offer ? Description::Role::ActPass : mRole.load());
 	desc.addIceOption("trickle");
 	return desc;
 }
@@ -449,7 +449,7 @@ void IceTransport::setRemoteDescription(const Description &description) {
 	// will not begin until the answerer is received, which adds additional latency.
 	// setup:active allows the answer and the DTLS handshake to occur in parallel. Thus,
 	// setup:active is RECOMMENDED.
-	auto role = mRole;
+	auto role = mRole.load();
 	if (role == Description::Role::ActPass ||
 	    (description.type() == Description::Type::Offer && mGatheringState == GatheringState::New &&
 	     !mRestarted)) // the DTLS role outlives the ICE generation
@@ -461,18 +461,21 @@ void IceTransport::setRemoteDescription(const Description &description) {
 	if (role == description.role() && !mRestarted)
 		throw std::invalid_argument("Incompatible roles with remote description");
 
+	// The agent can connect as soon as it has the description, and DTLS then reads the role
+	const auto previousRole = mRole.exchange(role);
 	{
 		std::lock_guard agentLock(mAgentMutex);
 		if (juice_set_remote_description(latestAgent().get(),
 		                                 description.generateApplicationSdp("\r\n").c_str()) < 0) {
-			if (!mRestarted || isRestarting())
+			if (!mRestarted || isRestarting()) {
+				mRole = previousRole;
 				throw std::invalid_argument("Invalid ICE settings from remote SDP");
+			}
 
 			// The restart failed, and the connection it should have replaced is still in use
 			PLOG_WARNING << "Ignoring remote ICE settings that the current connection does not use";
 		}
 	}
-	mRole = role;
 	setMid(description.bundleMid());
 }
 
@@ -1025,7 +1028,7 @@ Description IceTransport::getLocalDescription(Description::Type type) const {
 	// setup:actpass.
 	// See https://www.rfc-editor.org/rfc/rfc5763.html#section-5
 	Description desc(string(sdp.get()), type,
-	                 type == Description::Type::Offer ? Description::Role::ActPass : mRole);
+	                 type == Description::Type::Offer ? Description::Role::ActPass : mRole.load());
 	desc.addIceOption("trickle");
 	return desc;
 }

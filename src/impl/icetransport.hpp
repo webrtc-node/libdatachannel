@@ -95,7 +95,7 @@ private:
 
 	void addIceServer(IceServer server);
 
-	Description::Role mRole;
+	std::atomic<Description::Role> mRole;
 	string mMid;
 	std::chrono::milliseconds mTrickleTimeout;
 	std::atomic<GatheringState> mGatheringState;
