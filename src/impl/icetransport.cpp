@@ -252,9 +252,11 @@ bool IceTransport::acceptUpdate(juice_agent_t *agent, juice_state_t &state, bool
 	size_t retired = 0;
 	{
 		std::lock_guard lock(mGenerationsMutex);
+		// A restart that starts before the first connection must still report its checks
+		const bool firstChecks = !mAgentLost && this->state() == State::Disconnected;
 		if (agent == mAgent.get()) {
 			// The next connected state comes from the restart
-			if (mNextAgent && state == JUICE_STATE_CONNECTING)
+			if (mNextAgent && state == JUICE_STATE_CONNECTING && !firstChecks)
 				return false;
 
 			lost = mNextAgent && !unresponsive &&
@@ -288,6 +290,8 @@ bool IceTransport::acceptUpdate(juice_agent_t *agent, juice_state_t &state, bool
 			mRetiredAgents.push_back(std::exchange(mNextAgent, nullptr));
 			retired = mRetiredAgents.size();
 			break;
+		case JUICE_STATE_CONNECTING:
+			return firstChecks;
 		default:
 			return false;
 		}
