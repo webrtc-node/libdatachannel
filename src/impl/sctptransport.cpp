@@ -796,6 +796,12 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
 			return false;
 		}
 
+		if (errno == EPIPE || errno == ECONNRESET || errno == ENOTCONN || errno == ENOENT) {
+			// The association just ended, which closes the DataChannels
+			PLOG_DEBUG << "SCTP message dropped, errno=" << errno;
+			return true;
+		}
+
 		PLOG_ERROR << "SCTP sending failed, errno=" << errno;
 		throw std::runtime_error("Sending failed, errno=" + std::to_string(errno));
 	}

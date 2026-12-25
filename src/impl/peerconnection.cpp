@@ -398,7 +398,8 @@ shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
 					    switch (transportState) {
 					    case SctpTransport::State::Connected:
 						    changeState(State::Connected);
-						    assignDataChannels();
+						    if (auto iceTransport = std::atomic_load(&mIceTransport))
+							    assignDataChannels(iceTransport);
 						    mProcessor.enqueue(&PeerConnection::openDataChannels,
 						                       shared_from_this());
 						    break;
@@ -813,9 +814,11 @@ shared_ptr<DataChannel> PeerConnection::emplaceDataChannel(string label, DataCha
 	lock.unlock(); // we are going to call assignDataChannels()
 
 	// If SCTP is connected, assign and open now
+	auto iceTransport = std::atomic_load(&mIceTransport);
 	auto sctpTransport = std::atomic_load(&mSctpTransport);
-	if (sctpTransport && sctpTransport->state() == SctpTransport::State::Connected) {
-		assignDataChannels();
+	if (iceTransport && sctpTransport &&
+	    sctpTransport->state() == SctpTransport::State::Connected) {
+		assignDataChannels(iceTransport);
 		channel->open(sctpTransport);
 	}
 
@@ -840,12 +843,8 @@ uint16_t PeerConnection::maxDataChannelStream() const {
 	return sctpTransport ? sctpTransport->maxStream() : (MAX_SCTP_STREAMS_COUNT - 1);
 }
 
-void PeerConnection::assignDataChannels() {
+void PeerConnection::assignDataChannels(const shared_ptr<IceTransport> &iceTransport) {
 	std::unique_lock lock(mDataChannelsMutex); // we are going to emplace
-
-	auto iceTransport = std::atomic_load(&mIceTransport);
-	if (!iceTransport)
-		throw std::logic_error("Attempted to assign DataChannels without ICE transport");
 
 	const uint16_t maxStream = maxDataChannelStream();
 	for (auto it = mUnassignedDataChannels.begin(); it != mUnassignedDataChannels.end(); ++it) {

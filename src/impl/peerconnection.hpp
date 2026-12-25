@@ -68,7 +68,7 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 	std::pair<shared_ptr<DataChannel>, bool> findDataChannel(uint16_t stream);
 	bool removeDataChannel(uint16_t stream);
 	uint16_t maxDataChannelStream() const;
-	void assignDataChannels();
+	void assignDataChannels(const shared_ptr<IceTransport> &iceTransport);
 	void iterateDataChannels(std::function<void(shared_ptr<DataChannel> channel)> func);
 	void openDataChannels();
 	void closeDataChannels();
