@@ -13,7 +13,7 @@
 #include "configuration.hpp"
 #include "global.hpp"
 #include "processor.hpp"
-#include "queue.hpp"
+#include "streamqueue.hpp"
 #include "transport.hpp"
 
 #include <condition_variable>
@@ -121,7 +121,7 @@ private:
 	std::atomic<bool> mManyMessages = false; // the last task read too many messages to do inline
 	std::mutex mRecvMutex;
 	std::recursive_mutex mSendMutex; // buffered amount callback is synchronous
-	Queue<message_ptr> mSendQueue;
+	StreamQueue mSendQueue;
 	bool mSendShutdown = false;
 	std::map<uint16_t, size_t> mBufferedAmount;
 	synchronized_callback<uint16_t, size_t> mBufferedAmountCallback;

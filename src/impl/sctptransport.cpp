@@ -177,7 +177,7 @@ SctpTransport::SctpTransport(shared_ptr<Transport> lower, const Configuration &c
                              state_callback stateChangeCallback)
     : Transport(lower, std::move(stateChangeCallback)),
       mMaxMessageSize(config.maxMessageSize.value_or(DEFAULT_LOCAL_MAX_MESSAGE_SIZE)),
-      mPorts(std::move(ports)), mSendQueue(0, message_size_func),
+      mPorts(std::move(ports)),
       mBufferedAmountCallback(std::move(bufferedAmountCallback)) {
 	onRecv(std::move(recvCallback));
 
@@ -678,13 +678,12 @@ void SctpTransport::enqueueFlush() {
 
 bool SctpTransport::trySendQueue(int limit) {
 	// Requires mSendMutex to be locked
-	while (auto next = mSendQueue.peek()) {
+	while (message_ptr message = mSendQueue.peek()) {
 		if (limit-- == 0) {
 			enqueueFlush();
 			return false;
 		}
 
-		message_ptr message = std::move(*next);
 		if (!trySendMessage(message))
 			return false;
 
