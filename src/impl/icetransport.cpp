@@ -390,9 +390,21 @@ void IceTransport::addIceServer(IceServer server) {
 
 IceTransport::~IceTransport() {
 	PLOG_DEBUG << "Destroying ICE transport";
-	mNextAgent.reset();
-	mRetiredAgents.clear();
-	mAgent.reset();
+
+	// Until an agent is destroyed, its thread can still report a state change, which reads and moves
+	// the agents. Take them out under the lock, and destroy them without it, because destroying an
+	// agent waits for that thread.
+	agent_ptr agent, nextAgent;
+	std::deque<agent_ptr> retiredAgents;
+	{
+		std::lock_guard lock(mGenerationsMutex);
+		agent.swap(mAgent);
+		nextAgent.swap(mNextAgent);
+		retiredAgents.swap(mRetiredAgents);
+	}
+	nextAgent.reset();
+	retiredAgents.clear();
+	agent.reset();
 }
 
 Description::Role IceTransport::role() const { return mRole; }
