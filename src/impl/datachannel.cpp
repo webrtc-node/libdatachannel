@@ -228,7 +228,7 @@ bool DataChannel::outgoing(message_ptr message) {
 			throw std::invalid_argument("Message size exceeds limit");
 
 		// Before the ACK has been received on a DataChannel, all messages must be sent ordered
-		message->reliability = mIsOpen ? mReliability : nullptr;
+		message->reliability = mIsOpen && !mAwaitsAck ? mReliability : nullptr;
 		message->stream = mStream.value();
 	}
 
@@ -249,9 +249,9 @@ void DataChannel::incoming(message_ptr message) {
 			processOpenMessage(message);
 			break;
 		case MESSAGE_ACK:
-			if (!mIsOpen.exchange(true)) {
+			mAwaitsAck = false;
+			if (!mIsOpen.exchange(true))
 				triggerOpen();
-			}
 			break;
 		default:
 			// Ignore
@@ -264,6 +264,8 @@ void DataChannel::incoming(message_ptr message) {
 		break;
 	case Message::String:
 	case Message::Binary:
+		if (mAwaitsAck)
+			mAwaitsAck = false; // any message shows that the peer has the channel
 		mRecvQueue.push(std::move(message));
 		triggerAvailable(mRecvQueue.size());
 		updateRecvPause();
@@ -346,6 +348,7 @@ void OutgoingDataChannel::open(shared_ptr<SctpTransport> transport) {
 	std::copy(mLabel.begin(), mLabel.end(), end);
 	std::copy(mProtocol.begin(), mProtocol.end(), end + mLabel.size());
 
+	mAwaitsAck = true;
 	mSendingOpen = true;
 	lock.unlock();
 
@@ -358,14 +361,21 @@ void OutgoingDataChannel::open(shared_ptr<SctpTransport> transport) {
 			transport->closeStream(mStream.value());
 	};
 
+	bool sent;
 	try {
-		transport->send(
+		sent = transport->send(
 		    make_message(buffer.begin(), buffer.end(), Message::Control, mStream.value()));
 	} catch (...) {
 		finish();
 		throw;
 	}
 	finish();
+
+	// Messages may follow the open message without waiting for the ACK (RFC 8832, section 6). If
+	// the open message has to wait, so does the channel. Otherwise an application that opens and
+	// closes many channels would run out of streams.
+	if (sent && !mIsClosed && !mIsOpen.exchange(true))
+		triggerOpen();
 }
 
 void OutgoingDataChannel::processOpenMessage(message_ptr) {

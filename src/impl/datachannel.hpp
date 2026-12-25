@@ -66,6 +66,7 @@ protected:
 	std::atomic<bool> mIsOpen = false;
 	std::atomic<bool> mIsClosed = false;
 	bool mSendingOpen = false; // protected by mMutex
+	std::atomic<bool> mAwaitsAck = false; // the peer has not answered the open message yet
 
 private:
 	void updateRecvPause();
