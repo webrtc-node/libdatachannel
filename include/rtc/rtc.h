@@ -570,7 +570,7 @@ typedef struct {
 	int maxChunksOnQueue;        // in chunks, <= 0 means optimized default
 	int initialCongestionWindow; // in MTUs, <= 0 means optimized default
 	int maxBurst;                // in MTUs, 0 means optimized default, < 0 means disabled
-	int congestionControlModule; // 0: RFC2581 (default), 1: HSTCP, 2: H-TCP, 3: RTCC
+	int congestionControlModule; // 0: RFC2581 (default), 1: HSTCP, 2: H-TCP, 3: RTCC, 4: CUBIC
 	int delayedSackTimeMs;       // in milliseconds, 0 means optimized default, < 0 means disabled
 	int minRetransmitTimeoutMs;  // in milliseconds, <= 0 means optimized default
 	int maxRetransmitTimeoutMs;  // in milliseconds, <= 0 means optimized default

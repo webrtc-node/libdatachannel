@@ -1602,7 +1602,7 @@ typedef struct {
 	int maxChunksOnQueue;           // in chunks, <= 0 means optimized default
 	int initialCongestionWindow;    // in MTUs, <= 0 means optimized default
 	int maxBurst;                   // in MTUs, 0 means optimized default, < 0 means disabled
-	int congestionControlModule;    // 0: RFC2581 (default), 1: HSTCP, 2: H-TCP, 3: RTCC
+	int congestionControlModule;    // 0: RFC2581 (default), 1: HSTCP, 2: H-TCP, 3: RTCC, 4: CUBIC
 	int delayedSackTimeMs;          // in milliseconds, 0 means optimized default, < 0 means disabled
 	int minRetransmitTimeoutMs;     // in milliseconds, <= 0 means optimized default
 	int maxRetransmitTimeoutMs;     // in milliseconds, <= 0 means optimized default
@@ -1622,7 +1622,7 @@ Arguments:
   - `maxChunksOnQueue` (optional): maximum number of chunks on the send queue (<= 0 for optimized default)
   - `initialCongestionWindow` (optional): initial congestion window in MTUs (<= 0 for optimized default)
   - `maxBurst` (optional): maximum burst size in MTUs (0 for optimized default, < 0 to disable)
-  - `congestionControlModule` (optional): congestion control module (0: RFC2581, 1: HSTCP, 2: H-TCP, 3: RTCC)
+  - `congestionControlModule` (optional): congestion control module (0: RFC2581, 1: HSTCP, 2: H-TCP, 3: RTCC, 4: CUBIC)
   - `delayedSackTimeMs` (optional): delayed SACK time in milliseconds (0 for optimized default, < 0 to disable)
   - `minRetransmitTimeoutMs` (optional): minimum retransmit timeout in milliseconds (<= 0 for optimized default)
   - `maxRetransmitTimeoutMs` (optional): maximum retransmit timeout in milliseconds (<= 0 for optimized default)

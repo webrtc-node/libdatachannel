@@ -44,7 +44,7 @@ struct SctpSettings {
 	optional<size_t> maxChunksOnQueue;              // in chunks
 	optional<size_t> initialCongestionWindow;       // in MTUs
 	optional<size_t> maxBurst;                      // in MTUs
-	optional<unsigned int> congestionControlModule; // 0: RFC2581, 1: HSTCP, 2: H-TCP, 3: RTCC
+	optional<unsigned int> congestionControlModule; // 0: RFC2581, 1: HSTCP, 2: H-TCP, 3: RTCC, 4: CUBIC
 	optional<std::chrono::milliseconds> delayedSackTime;
 	optional<std::chrono::milliseconds> minRetransmitTimeout;
 	optional<std::chrono::milliseconds> maxRetransmitTimeout;
