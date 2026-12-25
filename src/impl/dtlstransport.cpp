@@ -894,7 +894,6 @@ void DtlsTransport::start() {
 		PLOG_VERBOSE << "DTLS MTU set to " << mtu;
 	}
 
-	registerIncoming();
 	changeState(State::Connecting);
 
 	// Initiate the handshake
@@ -905,6 +904,10 @@ void DtlsTransport::start() {
 		err = SSL_get_error(mSsl, ret);
 	}
 	openssl::check_error(err, "Handshake failed", mSsl);
+
+	// Only now, as this passes on the datagrams that arrived early. A thread pool thread that
+	// processes them would compete for mSslMutex with this one, see below.
+	registerIncoming();
 
 	// start() can run on the libjuice poll thread via the ICE state-change
 	// callback, while juice still holds its registry mutex. Calling
