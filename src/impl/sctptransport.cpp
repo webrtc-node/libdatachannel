@@ -85,6 +85,10 @@ private:
 SctpTransport::InstancesSet* SctpTransport::Instances = nullptr;
 
 void SctpTransport::Init() {
+	// Still running if the last cleanup gave up
+	if (Instances)
+		return;
+
 	usrsctp_init(0, SctpTransport::WriteCallback, SctpTransport::DebugCallback);
 	usrsctp_sysctl_set_sctp_pr_enable(1);  // Enable Partial Reliability Extension (RFC 3758)
 	usrsctp_sysctl_set_sctp_ecn_enable(0); // Disable Explicit Congestion Notification
@@ -148,8 +152,16 @@ void SctpTransport::SetSettings(const SctpSettings &s) {
 }
 
 void SctpTransport::Cleanup() {
-	while (usrsctp_finish())
+	// This fails as long as an association is left. Do not let one that never ends block the
+	// exit of the process.
+	const auto deadline = steady_clock::now() + 5s;
+	while (usrsctp_finish()) {
+		if (steady_clock::now() >= deadline) {
+			PLOG_WARNING << "SCTP cleanup timed out";
+			return;
+		}
 		std::this_thread::sleep_for(100ms);
+	}
 
 	delete Instances;
 	Instances = nullptr;
