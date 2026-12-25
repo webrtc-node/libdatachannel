@@ -110,7 +110,16 @@ public:
 	template <typename... CArgs>
 	synchronized_stored_callback(CArgs &&...cargs)
 	    : synchronized_callback<Args...>(std::forward<CArgs>(cargs)...) {}
+	synchronized_stored_callback(const synchronized_stored_callback &) = default;
 	~synchronized_stored_callback() {}
+
+	// The stored call must change under the same lock as the callback
+	synchronized_stored_callback &operator=(const synchronized_stored_callback &cb) {
+		std::scoped_lock lock(this->mutex, cb.mutex);
+		set(cb.callback);
+		stored = cb.stored;
+		return *this;
+	}
 
 private:
 	void set(std::function<void(Args...)> func) {
