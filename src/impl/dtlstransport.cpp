@@ -1030,22 +1030,32 @@ void DtlsTransport::doRecv() {
 			}
 
 			if (state() == State::Connected) {
+				// OpenSSL keeps the records that arrive before the end of the handshake, so there
+				// can be more than one to read
 				int ret, err;
-				{
-					std::lock_guard lock(mSslMutex);
-					if (!incomingWritten)
-						BIO_write(mInBio, message->data(), int(message->size()));
-					ret = SSL_read(mSsl, buffer, bufferSize);
-					err = SSL_get_error(mSsl, ret);
-				}
+				bool pending;
+				do {
+					{
+						std::lock_guard lock(mSslMutex);
+						if (!incomingWritten)
+							BIO_write(mInBio, message->data(), int(message->size()));
+						incomingWritten = true;
+						ret = SSL_read(mSsl, buffer, bufferSize);
+						err = SSL_get_error(mSsl, ret);
+						pending = ret > 0 && (SSL_has_pending(mSsl) || BIO_pending(mInBio) > 0);
+					}
+
+					if (err == SSL_ERROR_ZERO_RETURN)
+						break;
+
+					if (openssl::check_error(err))
+						recv(make_message(buffer, buffer + ret));
+				} while (pending);
 
 				if (err == SSL_ERROR_ZERO_RETURN) {
 					PLOG_DEBUG << "TLS connection cleanly closed";
 					break;
 				}
-
-				if (openssl::check_error(err))
-					recv(make_message(buffer, buffer + ret));
 			}
 		}
 
