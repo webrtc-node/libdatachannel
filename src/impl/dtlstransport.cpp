@@ -824,6 +824,8 @@ DtlsTransport::DtlsTransport(shared_ptr<IceTransport> lower, certificate_ptr cer
 		                                size_t(SSL3_RT_MAX_PLAIN_LENGTH));
 		SSL_set_max_send_fragment(mSsl, long(maxFragment));
 
+		DTLS_set_timer_cb(mSsl, TimerCallback);
+
 		if (mIsClient)
 			SSL_set_connect_state(mSsl);
 		else
@@ -1069,9 +1071,8 @@ void DtlsTransport::handleTimeout() {
 	if (DTLSv1_get_timeout(mSsl, &tv)) {
 		auto timeout = milliseconds(tv.tv_sec * 1000 + tv.tv_usec / 1000);
 		// Also handle handshake timeout manually because OpenSSL actually
-		// doesn't... OpenSSL backs off exponentially in base 2 starting from the
-		// recommended 1s so this allows for 5 retransmissions and fails after
-		// roughly 30s.
+		// doesn't... The timeout doubles from 125ms, see TimerCallback(), so this
+		// allows for 8 retransmissions and fails after roughly 30s.
 		if (timeout > 30s)
 			throw std::runtime_error("Handshake timeout");
 
@@ -1081,6 +1082,12 @@ void DtlsTransport::handleTimeout() {
 				locked->doRecv();
 		});
 	}
+}
+
+unsigned int DtlsTransport::TimerCallback(SSL * /*ssl*/, unsigned int previous) {
+	// RFC 9147 recommends less than the default of 1s for time-sensitive applications like WebRTC.
+	// See https://www.rfc-editor.org/rfc/rfc9147.html#section-5.8.2
+	return previous == 0 ? 125000 : previous * 2; // microseconds
 }
 
 int DtlsTransport::CertificateCallback(int /*preverify_ok*/, X509_STORE_CTX *ctx) {

@@ -110,6 +110,7 @@ protected:
 
 	static SSL_CTX *SharedContext();
 	static SSL_CTX *CreateContext();
+	static unsigned int TimerCallback(SSL *ssl, unsigned int previous);
 	static int CertificateCallback(int preverify_ok, X509_STORE_CTX *ctx);
 	static void InfoCallback(const SSL *ssl, int where, int ret);
 
