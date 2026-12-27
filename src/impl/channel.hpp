@@ -42,6 +42,7 @@ struct Channel {
 	synchronized_callback<message_variant> messageCallback;
 
 	std::atomic<size_t> bufferedAmount = 0;
+	std::atomic<size_t> bufferedMessages = 0;
 	std::atomic<size_t> bufferedAmountLowThreshold = 0;
 
 protected:

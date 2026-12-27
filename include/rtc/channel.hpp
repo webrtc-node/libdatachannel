@@ -32,6 +32,7 @@ public:
 	virtual bool isClosed() const = 0;
 	virtual size_t maxMessageSize() const; // max message size in a call to send
 	virtual size_t bufferedAmount() const; // total size buffered to send
+	size_t bufferedMessages() const;       // messages buffered to send, including empty ones
 
 	void onOpen(std::function<void()> callback);
 	void onClosed(std::function<void()> callback);

@@ -32,7 +32,8 @@ public:
 	static void SetSettings(const SctpSettings &s);
 	static void Cleanup();
 
-	using amount_callback = std::function<void(uint16_t streamId, size_t amount)>;
+	using amount_callback =
+	    std::function<void(uint16_t streamId, size_t amount, size_t messages)>;
 
 	struct Ports {
 		uint16_t local = DEFAULT_SCTP_PORT;
@@ -97,8 +98,8 @@ private:
 	bool trySendQueue(int limit = std::numeric_limits<int>::max());
 	bool trySendMessage(const message_ptr &message);
 	bool growSendBuffer();
-	void updateBufferedAmount(uint16_t streamId, ptrdiff_t delta);
-	void triggerBufferedAmount(uint16_t streamId, size_t amount);
+	void updateBufferedAmount(const message_ptr &message, bool queued);
+	void triggerBufferedAmount(uint16_t streamId, size_t amount, size_t messages);
 	void sendReset(uint16_t streamId);
 
 	void handleUpcall() noexcept;
@@ -126,8 +127,12 @@ private:
 	size_t mSendBufferSize = 0;
 	uint32_t mMinRtt = 0; // in milliseconds
 	std::chrono::steady_clock::time_point mNextSendBufferCheck = {};
-	std::map<uint16_t, size_t> mBufferedAmount;
-	synchronized_callback<uint16_t, size_t> mBufferedAmountCallback;
+	struct Buffered {
+		size_t amount = 0;
+		size_t messages = 0;
+	};
+	std::map<uint16_t, Buffered> mBuffered;
+	synchronized_callback<uint16_t, size_t, size_t> mBufferedAmountCallback;
 
 	std::mutex mWriteMutex;
 	std::condition_variable mWrittenCondition;

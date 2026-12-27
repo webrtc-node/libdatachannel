@@ -62,7 +62,7 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 	bool checkFingerprint(const std::string &fingerprint);
 	void forwardMessage(message_ptr message);
 	void forwardMedia(message_ptr message);
-	void forwardBufferedAmount(uint16_t stream, size_t amount);
+	void forwardBufferedAmount(uint16_t stream, size_t amount, size_t messages);
 
 	shared_ptr<DataChannel> emplaceDataChannel(string label, DataChannelInit init);
 	std::pair<shared_ptr<DataChannel>, bool> findDataChannel(uint16_t stream);

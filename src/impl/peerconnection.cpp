@@ -391,7 +391,7 @@ shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
 
 		auto transport = std::make_shared<SctpTransport>(
 		    lower, config, std::move(ports), weak_bind(&PeerConnection::forwardMessage, this, _1),
-		    weak_bind(&PeerConnection::forwardBufferedAmount, this, _1, _2),
+		    weak_bind(&PeerConnection::forwardBufferedAmount, this, _1, _2, _3),
 		    [this, weak_this = weak_from_this()](SctpTransport::State transportState) {
 			    if (auto locked = weak_this.lock())
 				    std::invoke([=]() {
@@ -783,10 +783,12 @@ void PeerConnection::dispatchMedia([[maybe_unused]] message_ptr message) {
 #endif
 }
 
-void PeerConnection::forwardBufferedAmount(uint16_t stream, size_t amount) {
+void PeerConnection::forwardBufferedAmount(uint16_t stream, size_t amount, size_t messages) {
 	[[maybe_unused]] auto [channel, found] = findDataChannel(stream);
-	if (channel)
+	if (channel) {
+		channel->bufferedMessages = messages;
 		channel->triggerBufferedAmount(amount);
+	}
 }
 
 shared_ptr<DataChannel> PeerConnection::emplaceDataChannel(string label, DataChannelInit init) {

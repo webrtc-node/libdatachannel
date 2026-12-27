@@ -418,10 +418,8 @@ bool SctpTransport::send(message_ptr message) {
 	if (trySendQueue() && trySendMessage(message))
 		return true;
 
-	const uint16_t streamId = to_uint16(message->stream);
-	const ptrdiff_t size = ptrdiff_t(message_size_func(message));
-	mSendQueue.push(std::move(message));
-	updateBufferedAmount(streamId, size);
+	mSendQueue.push(message);
+	updateBufferedAmount(message, true);
 	return false;
 }
 
@@ -692,7 +690,7 @@ bool SctpTransport::trySendQueue(int limit) {
 			return false;
 
 		mSendQueue.pop();
-		updateBufferedAmount(to_uint16(message->stream), -ptrdiff_t(message_size_func(message)));
+		updateBufferedAmount(message, false);
 	}
 
 	if (!mSendQueue.running() && !std::exchange(mSendShutdown, true)) {
@@ -818,26 +816,35 @@ bool SctpTransport::trySendMessage(const message_ptr &message) {
 	return true;
 }
 
-void SctpTransport::updateBufferedAmount(uint16_t streamId, ptrdiff_t delta) {
+void SctpTransport::updateBufferedAmount(const message_ptr &message, bool queued) {
 	// Requires mSendMutex to be locked
 
-	if (delta == 0)
+	if (message->type != Message::Binary && message->type != Message::String)
 		return;
 
-	auto it = mBufferedAmount.insert(std::make_pair(streamId, 0)).first;
-	size_t amount = size_t(std::max(ptrdiff_t(it->second) + delta, ptrdiff_t(0)));
-	if (amount == 0)
-		mBufferedAmount.erase(it);
+	const uint16_t streamId = to_uint16(message->stream);
+	const size_t size = message_size_func(message);
+	auto it = mBuffered.try_emplace(streamId).first;
+	Buffered buffered = it->second;
+	if (queued) {
+		buffered.amount += size;
+		++buffered.messages;
+	} else {
+		buffered.amount -= std::min(buffered.amount, size);
+		buffered.messages -= std::min(buffered.messages, size_t(1));
+	}
+	if (buffered.messages == 0)
+		mBuffered.erase(it);
 	else
-		it->second = amount;
+		it->second = buffered;
 
 	// Synchronously call the buffered amount callback
-	triggerBufferedAmount(streamId, amount);
+	triggerBufferedAmount(streamId, buffered.amount, buffered.messages);
 }
 
-void SctpTransport::triggerBufferedAmount(uint16_t streamId, size_t amount) {
+void SctpTransport::triggerBufferedAmount(uint16_t streamId, size_t amount, size_t messages) {
 	try {
-		mBufferedAmountCallback(streamId, amount);
+		mBufferedAmountCallback(streamId, amount, messages);
 	} catch (const std::exception &e) {
 		PLOG_WARNING << "SCTP buffered amount callback: " << e.what();
 	}

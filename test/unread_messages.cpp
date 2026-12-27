@@ -118,6 +118,8 @@ TestResult test_receive_paused() {
 	const int messagesCount = 400;
 	const size_t messageSize = 64 * 1024;
 	pair.receiver->onMessage([&pair](message_variant message) {
+		if (get<binary>(message).empty())
+			return;
 		if (int(get<binary>(message)[0]) != pair.received % 256)
 			pair.ordered = false;
 		if (++pair.received == 1)
@@ -132,11 +134,22 @@ TestResult test_receive_paused() {
 	if (pair.sender->bufferedAmount() < messagesCount * messageSize / 2)
 		return TestResult(false, "The sender was not stopped");
 
+	// Empty messages wait too, although they add no bytes
+	const size_t bufferedAmount = pair.sender->bufferedAmount();
+	const size_t bufferedMessages = pair.sender->bufferedMessages();
+	for (int i = 0; i < 10; ++i)
+		pair.sender->send(binary());
+	if (pair.sender->bufferedAmount() != bufferedAmount ||
+	    pair.sender->bufferedMessages() != bufferedMessages + 10)
+		return TestResult(false, "Empty messages were not counted");
+
 	pair.pc2.setReceivePaused(false);
 	if (!waitFor([&]() { return pair.received == messagesCount; }))
 		return TestResult(false, "Messages were lost after resuming");
 	if (!pair.ordered)
 		return TestResult(false, "Messages were delivered out of order");
+	if (!waitFor([&]() { return pair.sender->bufferedMessages() == 0; }))
+		return TestResult(false, "Sent messages are still counted");
 
 	// Closing must complete while paused
 	pair.pc2.setReceivePaused(true);
