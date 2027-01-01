@@ -600,7 +600,7 @@ void PeerConnection::forwardMessage(message_ptr message) {
 		    weak_bind(&PeerConnection::triggerDataChannel, this, weak_ptr<DataChannel>{channel});
 
 		std::unique_lock lock(mDataChannelsMutex); // we are going to emplace
-		mDataChannels.emplace(stream, channel);
+		mDataChannels.emplace(stream, StreamEntry{channel});
 	} else if (!found) {
 		if (message->type == Message::Reset)
 			return; // ignore
@@ -612,8 +612,12 @@ void PeerConnection::forwardMessage(message_ptr message) {
 	}
 
 	if (message->type == Message::Reset) {
-		// Incoming stream is reset, unregister it
-		removeDataChannel(stream);
+		// Incoming stream is reset, unregister it. The channel can have been replaced since it was
+		// looked up above.
+		channel = removeDataChannel(stream);
+	} else if (isStreamReplaced(stream)) {
+		PLOG_DEBUG << "Ignored message on stream " << stream << ", it was sent to a closed DataChannel";
+		return;
 	}
 
 	if (channel) {
@@ -810,7 +814,13 @@ shared_ptr<DataChannel> PeerConnection::emplaceDataChannel(string label, DataCha
 			throw std::invalid_argument("DataChannel stream id is too high");
 
 		channel->assignStream(stream);
-		mDataChannels.emplace(stream, channel);
+		auto [it, inserted] = mDataChannels.try_emplace(stream, StreamEntry{channel});
+		if (!inserted) {
+			// The entry of a closed channel stays until the remote peer resets the stream
+			StreamEntry &entry = it->second;
+			if (auto previous = entry.channel.lock(); !previous || previous->isClosed())
+				entry = StreamEntry{channel, false, entry.replaced + (entry.resetSent ? 1 : 0)};
+		}
 
 	} else {
 		mUnassignedDataChannels.push_back(channel);
@@ -836,14 +846,45 @@ shared_ptr<DataChannel> PeerConnection::emplaceDataChannel(string label, DataCha
 std::pair<shared_ptr<DataChannel>, bool> PeerConnection::findDataChannel(uint16_t stream) {
 	std::shared_lock lock(mDataChannelsMutex); // read-only
 	if (auto it = mDataChannels.find(stream); it != mDataChannels.end())
-		return std::make_pair(it->second.lock(), true);
+		return std::make_pair(it->second.channel.lock(), true);
 	else
 		return std::make_pair(nullptr, false);
 }
 
-bool PeerConnection::removeDataChannel(uint16_t stream) {
+// Returns the channel that the reset of the stream closes, if any
+shared_ptr<DataChannel> PeerConnection::removeDataChannel(uint16_t stream) {
 	std::unique_lock lock(mDataChannelsMutex); // we are going to erase
-	return mDataChannels.erase(stream) != 0;
+	auto it = mDataChannels.find(stream);
+	if (it == mDataChannels.end())
+		return nullptr;
+
+	// The remote peer answers the close of an earlier channel on this stream
+	if (it->second.replaced > 0) {
+		--it->second.replaced;
+		return nullptr;
+	}
+
+	auto channel = it->second.channel.lock();
+	mDataChannels.erase(it);
+	return channel;
+}
+
+void PeerConnection::noteDataChannelReset(uint16_t stream, const weak_ptr<DataChannel> &channel) {
+	std::unique_lock lock(mDataChannelsMutex);
+	auto it = mDataChannels.find(stream);
+	if (it == mDataChannels.end())
+		return; // the remote peer closed first
+
+	// The channel can be in its destructor, so compare the owners
+	const auto &current = it->second.channel;
+	if (!current.owner_before(channel) && !channel.owner_before(current))
+		it->second.resetSent = true;
+}
+
+bool PeerConnection::isStreamReplaced(uint16_t stream) const {
+	std::shared_lock lock(mDataChannelsMutex); // read-only
+	auto it = mDataChannels.find(stream);
+	return it != mDataChannels.end() && it->second.replaced > 0;
 }
 
 uint16_t PeerConnection::maxDataChannelStream() const {
@@ -878,7 +919,7 @@ void PeerConnection::assignDataChannels(const shared_ptr<IceTransport> &iceTrans
 		PLOG_DEBUG << "Assigning stream " << stream << " to DataChannel";
 
 		channel->assignStream(stream);
-		mDataChannels.emplace(stream, channel);
+		mDataChannels.emplace(stream, StreamEntry{channel});
 	}
 
 	mUnassignedDataChannels.clear();
@@ -898,7 +939,7 @@ void PeerConnection::iterateDataChannels(
 		std::shared_lock lock(mDataChannelsMutex); // read-only
 		locked.reserve(mDataChannels.size());
 		for (auto it = mDataChannels.begin(); it != mDataChannels.end(); ++it) {
-			auto channel = it->second.lock();
+			auto channel = it->second.channel.lock();
 			if (channel && !channel->isClosed())
 				locked.push_back(std::move(channel));
 		}

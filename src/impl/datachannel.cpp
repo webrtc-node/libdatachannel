@@ -98,6 +98,16 @@ DataChannel::~DataChannel() {
 void DataChannel::close() {
 	PLOG_VERBOSE << "Closing DataChannel";
 
+	// Another channel can take the stream as soon as this one is closed, so note first that the
+	// remote peer has to reset the stream
+	if (!mIsClosed) {
+		std::shared_lock lock(mMutex);
+		const auto stream = mSctpTransport.expired() ? nullopt : mStream;
+		lock.unlock();
+		if (auto pc = stream ? mPeerConnection.lock() : nullptr)
+			pc->noteDataChannelReset(*stream, weak_from_this());
+	}
+
 	shared_ptr<SctpTransport> transport;
 	bool wasClosed;
 	{

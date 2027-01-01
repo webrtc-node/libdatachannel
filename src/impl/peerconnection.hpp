@@ -66,7 +66,9 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 
 	shared_ptr<DataChannel> emplaceDataChannel(string label, DataChannelInit init);
 	std::pair<shared_ptr<DataChannel>, bool> findDataChannel(uint16_t stream);
-	bool removeDataChannel(uint16_t stream);
+	shared_ptr<DataChannel> removeDataChannel(uint16_t stream);
+	void noteDataChannelReset(uint16_t stream, const weak_ptr<DataChannel> &channel);
+	bool isStreamReplaced(uint16_t stream) const;
 	uint16_t maxDataChannelStream() const;
 	void assignDataChannels(const shared_ptr<IceTransport> &iceTransport);
 	void iterateDataChannels(std::function<void(shared_ptr<DataChannel> channel)> func);
@@ -170,7 +172,13 @@ private:
 	shared_ptr<SctpTransport> mSctpTransport;
 	std::atomic<bool> mReceivePaused = false;
 
-	std::unordered_map<uint16_t, weak_ptr<DataChannel>> mDataChannels; // by stream ID
+	struct StreamEntry {
+		weak_ptr<DataChannel> channel;
+		bool resetSent = false;  // the channel closed before the remote peer did
+		unsigned int replaced = 0; // closed earlier channels that the remote peer still has to close
+	};
+
+	std::unordered_map<uint16_t, StreamEntry> mDataChannels; // by stream ID
 	std::vector<weak_ptr<DataChannel>> mUnassignedDataChannels;
 	mutable std::shared_mutex mDataChannelsMutex;
 
