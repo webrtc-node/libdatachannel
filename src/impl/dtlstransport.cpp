@@ -1263,12 +1263,6 @@ void DtlsTransport::handleTimeout() {
 	struct timeval tv = {};
 	if (DTLSv1_get_timeout(mSsl, &tv)) {
 		auto timeout = milliseconds(tv.tv_sec * 1000 + tv.tv_usec / 1000);
-		// Also handle handshake timeout manually because OpenSSL actually
-		// doesn't... The timeout doubles from 125ms, see TimerCallback(), so this
-		// allows for 8 retransmissions and fails after roughly 30s.
-		if (timeout > 30s)
-			throw std::runtime_error("Handshake timeout");
-
 		LOG_VERBOSE << "DTLS retransmit timeout is " << timeout.count() << "ms";
 		ThreadPool::Instance().schedule(timeout, [weak_this = weak_from_this()]() {
 			if (auto locked = weak_this.lock())
@@ -1280,7 +1274,19 @@ void DtlsTransport::handleTimeout() {
 unsigned int DtlsTransport::TimerCallback(SSL * /*ssl*/, unsigned int previous) {
 	// RFC 9147 recommends less than the default of 1s for time-sensitive applications like WebRTC.
 	// See https://www.rfc-editor.org/rfc/rfc9147.html#section-5.8.2
-	return previous == 0 ? 125000 : previous * 2; // microseconds
+	// Doubling every time would leave 3 attempts between 4 and 32 seconds, which is not enough
+	// when the network loses packets or comes back after an outage. OpenSSL gives up after 12
+	// timeouts, so these add up to roughly 32 seconds.
+	static const unsigned int seconds = 1000000; // microseconds
+	static const unsigned int timeouts[] = {seconds / 8, seconds / 4, seconds / 2, seconds,
+	                                        // Different values tell equal timeouts apart
+	                                        seconds + 1, seconds + 2, 2 * seconds, 2 * seconds + 1,
+	                                        4 * seconds, 4 * seconds + 1, 8 * seconds,
+	                                        8 * seconds + 1};
+	for (unsigned int timeout : timeouts)
+		if (timeout > previous)
+			return timeout;
+	return previous;
 }
 
 int DtlsTransport::CertificateCallback(int /*preverify_ok*/, X509_STORE_CTX *ctx) {
