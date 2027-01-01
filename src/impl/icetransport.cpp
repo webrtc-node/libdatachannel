@@ -173,16 +173,44 @@ void IceTransport::restart() {
 		throw std::logic_error("ICE restart is not supported with UDP multiplexing");
 
 	PLOG_DEBUG << "Restarting ICE";
-	cancelRestart();
 	auto agent = createAgent();
 
-	std::lock_guard configurationLock(mConfigurationMutex);
+	std::unique_lock configurationLock(mConfigurationMutex);
 	applyIceServers(agent.get(), mPolicy, mIceServers);
 
-	std::lock_guard lock(mGenerationsMutex);
-	mNextAgent = std::move(agent);
-	mPreviousGatheringState = mGatheringState.exchange(GatheringState::New);
-	mRestarted = true;
+	size_t previouslyRetired, retired;
+	{
+		std::lock_guard lock(mGenerationsMutex);
+		previouslyRetired = mRetiredAgents.size();
+		if (mNextAgent && mNextNegotiated) {
+			if (mHeldAgent)
+				mRetiredAgents.push_back(std::exchange(mHeldAgent, nullptr));
+			else
+				mCurrentGatheringState = mPreviousGatheringState;
+
+			mHeldAgent = std::exchange(mNextAgent, nullptr);
+			mHeldCandidates.clear();
+			mPreviousGatheringState = mGatheringState;
+		} else if (mNextAgent) {
+			mRetiredAgents.push_back(std::exchange(mNextAgent, nullptr));
+		} else {
+			mHeldCandidates.clear();
+			mPreviousGatheringState = mGatheringState;
+		}
+		mNextAgent = std::move(agent);
+		mNextNegotiated = false;
+		mGatheringState = GatheringState::New;
+		mRestarted = true;
+		retired = mRetiredAgents.size();
+	}
+	configurationLock.unlock();
+	reportRetiredAgents(previouslyRetired, retired);
+}
+
+void IceTransport::reportRetiredAgents(size_t previousCount, size_t count) {
+	if (onAgentRetired)
+		while (previousCount < count)
+			onAgentRetired(++previousCount);
 }
 
 void IceTransport::reset() {
@@ -213,12 +241,25 @@ void IceTransport::cancelRestart() {
 		if (!mNextAgent)
 			return;
 
-		mRetiredAgents.push_back(std::exchange(mNextAgent, nullptr));
+		mRetiredAgents.push_back(std::exchange(mNextAgent, std::exchange(mHeldAgent, nullptr)));
 		retired = mRetiredAgents.size();
 		mGatheringState = mPreviousGatheringState;
+		mNextNegotiated = mNextAgent != nullptr;
+		if (mNextAgent)
+			mPreviousGatheringState = mCurrentGatheringState;
 	}
 	if (onAgentRetired)
 		onAgentRetired(retired);
+}
+
+void IceTransport::reportHeldCandidates() {
+	std::vector<string> candidates;
+	{
+		std::lock_guard lock(mGenerationsMutex);
+		candidates.swap(mHeldCandidates);
+	}
+	for (const auto &candidate : candidates)
+		processCandidate(candidate);
 }
 
 void IceTransport::destroyRetiredAgent() {
@@ -258,9 +299,10 @@ void IceTransport::failIfLost(std::chrono::steady_clock::duration timeout) {
 // Decides what a state change of one agent means for the transport. Returns false to ignore it.
 bool IceTransport::acceptUpdate(juice_agent_t *agent, juice_state_t &state, bool unresponsive,
                                 bool &lost) {
-	size_t retired = 0;
+	size_t previouslyRetired, retired;
 	{
 		std::lock_guard lock(mGenerationsMutex);
+		previouslyRetired = mRetiredAgents.size();
 		// A restart that starts before the first connection must still report its checks
 		const bool firstChecks = !mAgentLost && this->state() == State::Disconnected;
 		if (agent == mAgent.get()) {
@@ -278,7 +320,8 @@ bool IceTransport::acceptUpdate(juice_agent_t *agent, juice_state_t &state, bool
 			}
 			return true;
 		}
-		if (!mNextAgent || agent != mNextAgent.get())
+		const bool held = mHeldAgent && agent == mHeldAgent.get();
+		if (!held && (!mNextAgent || agent != mNextAgent.get()))
 			return false;
 
 		switch (state) {
@@ -288,25 +331,33 @@ bool IceTransport::acceptUpdate(juice_agent_t *agent, juice_state_t &state, bool
 			// Some peers use the previous path as long as it responds, so data is still accepted
 			// there
 			juice_stop_connectivity_checks(mAgent.get());
-			mRetiredAgents.push_back(std::exchange(mAgent, std::exchange(mNextAgent, nullptr)));
+			if (!held && mHeldAgent)
+				mRetiredAgents.push_back(std::exchange(mHeldAgent, nullptr));
+			mRetiredAgents.push_back(
+			    std::exchange(mAgent, std::exchange(held ? mHeldAgent : mNextAgent, nullptr)));
 			mAgentLost = false;
-			retired = mRetiredAgents.size();
 			break;
 		case JUICE_STATE_FAILED:
+			if (held) {
+				mRetiredAgents.push_back(std::exchange(mHeldAgent, nullptr));
+				mPreviousGatheringState = mCurrentGatheringState;
+				break;
+			}
 			if (mAgentLost)
 				return true;
 			PLOG_WARNING << "ICE restart failed, keeping the current connection";
 			mRetiredAgents.push_back(std::exchange(mNextAgent, nullptr));
-			retired = mRetiredAgents.size();
+			if (mHeldAgent)
+				mRetiredAgents.push_back(std::exchange(mHeldAgent, nullptr));
 			break;
 		case JUICE_STATE_CONNECTING:
 			return firstChecks;
 		default:
 			return false;
 		}
+		retired = mRetiredAgents.size();
 	}
-	if (retired && onAgentRetired)
-		onAgentRetired(retired);
+	reportRetiredAgents(previouslyRetired, retired);
 	return state != JUICE_STATE_FAILED;
 }
 
@@ -407,15 +458,17 @@ IceTransport::~IceTransport() {
 	// Until an agent is destroyed, its thread can still report a state change, which reads and moves
 	// the agents. Take them out under the lock, and destroy them without it, because destroying an
 	// agent waits for that thread.
-	agent_ptr agent, nextAgent;
+	agent_ptr agent, heldAgent, nextAgent;
 	std::deque<agent_ptr> retiredAgents;
 	{
 		std::lock_guard lock(mGenerationsMutex);
 		agent.swap(mAgent);
+		heldAgent.swap(mHeldAgent);
 		nextAgent.swap(mNextAgent);
 		retiredAgents.swap(mRetiredAgents);
 	}
 	nextAgent.reset();
+	heldAgent.reset();
 	retiredAgents.clear();
 	agent.reset();
 }
@@ -489,6 +542,10 @@ void IceTransport::setRemoteDescription(const Description &description) {
 			PLOG_WARNING << "Ignoring remote ICE settings that the current connection does not use";
 		}
 	}
+	{
+		std::lock_guard lock(mGenerationsMutex);
+		mNextNegotiated = mNextAgent != nullptr;
+	}
 	setMid(description.bundleMid());
 }
 
@@ -498,7 +555,14 @@ bool IceTransport::addRemoteCandidate(const Candidate &candidate) {
 		return false;
 
 	std::lock_guard agentLock(mAgentMutex);
-	return juice_add_remote_candidate(latestAgent().get(), string(candidate).c_str()) >= 0;
+	agent_ptr agent = latestAgent();
+	{
+		// Without an answer, the remote peer is still in the negotiated generation
+		std::lock_guard lock(mGenerationsMutex);
+		if (mHeldAgent && !mNextNegotiated)
+			agent = mHeldAgent;
+	}
+	return juice_add_remote_candidate(agent.get(), string(candidate).c_str()) >= 0;
 }
 
 void IceTransport::gatherLocalCandidates(string mid, std::vector<IceServer> additionalIceServers) {
@@ -751,9 +815,17 @@ void IceTransport::IceUpdateCallback(juice_agent_t *agent, const juice_ice_updat
 
 void IceTransport::CandidateCallback(juice_agent_t *agent, const char *sdp, void *user_ptr) {
 	auto iceTransport = static_cast<rtc::impl::IceTransport *>(user_ptr);
-	if (!iceTransport->isLatestAgent(agent))
-		return;
 	try {
+		{
+			std::lock_guard lock(iceTransport->mGenerationsMutex);
+			const auto &previous =
+			    iceTransport->mHeldAgent ? iceTransport->mHeldAgent : iceTransport->mAgent;
+			if (iceTransport->mNextAgent && agent == previous.get())
+				iceTransport->mHeldCandidates.emplace_back(sdp);
+		}
+		if (!iceTransport->isLatestAgent(agent))
+			return;
+
 		iceTransport->processCandidate(sdp);
 	} catch (const std::exception &e) {
 		PLOG_WARNING << e.what();
@@ -764,8 +836,14 @@ void IceTransport::GatheringDoneCallback(juice_agent_t *agent, void *user_ptr) {
 	auto iceTransport = static_cast<rtc::impl::IceTransport *>(user_ptr);
 	{
 		std::lock_guard lock(iceTransport->mGenerationsMutex);
-		if (iceTransport->mNextAgent && agent == iceTransport->mAgent.get())
-			iceTransport->mPreviousGatheringState = GatheringState::Complete;
+		if (iceTransport->mNextAgent) {
+			if (agent == iceTransport->mAgent.get())
+				(iceTransport->mHeldAgent ? iceTransport->mCurrentGatheringState
+				                          : iceTransport->mPreviousGatheringState) =
+				    GatheringState::Complete;
+			else if (iceTransport->mHeldAgent && agent == iceTransport->mHeldAgent.get())
+				iceTransport->mPreviousGatheringState = GatheringState::Complete;
+		}
 	}
 	if (!iceTransport->isLatestAgent(agent))
 		return;

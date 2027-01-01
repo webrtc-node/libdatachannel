@@ -66,8 +66,11 @@ public:
 	// An ICE restart runs a second agent next to the current one, which keeps carrying data until
 	// the new one connects. Descriptions, candidates and gathering then apply to the new agent.
 	bool canRestart() const;
+	// A restart that was already negotiated goes on until the one that replaces it connects, as an
+	// offer to restart again might be rolled back.
 	void restart();
 	void cancelRestart();
+	void reportHeldCandidates(); // after cancelRestart(), once the local description is restored
 	void reset(); // discards the agent and its candidates if nothing was negotiated
 	bool isRestarting() const;
 	void destroyRetiredAgent(); // the oldest one
@@ -117,6 +120,7 @@ private:
 	agent_ptr currentAgent() const;
 	agent_ptr latestAgent() const; // the restarting agent if there is one
 	bool isLatestAgent(const juice_agent_t *agent) const;
+	void reportRetiredAgents(size_t previousCount, size_t count);
 	bool acceptUpdate(juice_agent_t *agent, juice_state_t &state, bool unresponsive, bool &lost);
 	void applyIceServers(juice_agent_t *agent, TransportPolicy policy,
 	                     const std::vector<IceServer> &servers);
@@ -125,8 +129,13 @@ private:
 	// Taken by libjuice callbacks, so never call anything in libjuice that locks with it held.
 	mutable std::mutex mGenerationsMutex;
 	agent_ptr mAgent, mNextAgent;
+	agent_ptr mHeldAgent; // negotiated but not connected yet when mNextAgent replaced it
 	std::deque<agent_ptr> mRetiredAgents;
+	// Of the generation that is the latest again if the restart is cancelled
 	GatheringState mPreviousGatheringState = GatheringState::New;
+	std::vector<string> mHeldCandidates;
+	GatheringState mCurrentGatheringState = GatheringState::New; // of mAgent below mHeldAgent
+	bool mNextNegotiated = false; // mNextAgent has a remote description
 	bool mRestarted = false;
 	bool mAgentLost = false;
 	std::chrono::steady_clock::time_point mAgentLostAt;

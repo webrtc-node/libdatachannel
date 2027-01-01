@@ -511,6 +511,8 @@ void PeerConnection::rollbackLocalDescription() {
 		mLocalDescription->addCandidates(std::move(existingCandidates));
 		mCurrentLocalDescription.reset();
 	}
+	lock.unlock();
+	reportHeldCandidates();
 }
 
 // Without a negotiated description, the next one starts over with new sockets and candidates.
@@ -1280,11 +1282,8 @@ void PeerConnection::restartIce() {
 	if (!ice)
 		throw std::logic_error("Peer connection is closed");
 
-	const bool restarting = ice->isRestarting();
 	ice->restart();
-	const auto previousState = gatheringState.exchange(GatheringState::New);
-	if (!restarting)
-		mPreviousGatheringState = previousState;
+	gatheringState = GatheringState::New;
 #endif
 }
 
@@ -1295,9 +1294,17 @@ void PeerConnection::cancelIceRestart() {
 		return;
 
 	ice->cancelRestart();
-	gatheringState = ice->gatheringState() == IceTransport::GatheringState::Complete
-	                     ? GatheringState::Complete
-	                     : mPreviousGatheringState.load();
+	switch (ice->gatheringState()) {
+	case IceTransport::GatheringState::Complete:
+		gatheringState = GatheringState::Complete;
+		break;
+	case IceTransport::GatheringState::InProgress:
+		gatheringState = GatheringState::InProgress;
+		break;
+	default:
+		gatheringState = GatheringState::New;
+		break;
+	}
 #endif
 }
 
@@ -1310,15 +1317,32 @@ bool PeerConnection::pendingOfferRestartsIce() const {
 }
 
 void PeerConnection::rollbackRemoteDescription() {
+	bool initial;
 	{
 		std::lock_guard lock(mRemoteDescriptionMutex);
-		if (mPreviousRemoteDescription) {
+		initial = !mPreviousRemoteDescription;
+		if (!initial) {
 			mRemoteDescription = std::exchange(mPreviousRemoteDescription, nullopt);
 			cancelIceRestart();
-			return;
 		}
 	}
-	rollbackInitialRemoteDescription();
+	if (initial)
+		rollbackInitialRemoteDescription();
+	else
+		reportHeldCandidates();
+}
+
+// Candidates found while an offer that was rolled back had replaced their generation
+void PeerConnection::reportHeldCandidates() {
+#if !USE_NICE
+	auto ice = getIceTransport();
+	if (!ice)
+		return;
+
+	ice->reportHeldCandidates();
+	if (ice->gatheringState() == IceTransport::GatheringState::Complete)
+		endLocalCandidates();
+#endif
 }
 
 void PeerConnection::rollbackInitialRemoteDescription() {
