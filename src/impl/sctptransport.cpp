@@ -935,7 +935,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 
 	case PPID_STRING_PARTIAL: // deprecated
 		mPartialStringData.insert(mPartialStringData.end(), data.begin(), data.end());
-		mPartialStringData.resize(mMaxMessageSize);
+		mPartialStringData.resize(std::min(mPartialStringData.size(), mMaxMessageSize));
 		break;
 
 	case PPID_STRING:
@@ -944,7 +944,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 			recv(make_message(std::move(data), Message::String, sid));
 		} else {
 			mPartialStringData.insert(mPartialStringData.end(), data.begin(), data.end());
-			mPartialStringData.resize(mMaxMessageSize);
+			mPartialStringData.resize(std::min(mPartialStringData.size(), mMaxMessageSize));
 			mBytesReceived += mPartialStringData.size();
 			auto message = make_message(std::move(mPartialStringData), Message::String, sid);
 			mPartialStringData.clear();
@@ -959,7 +959,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 
 	case PPID_BINARY_PARTIAL: // deprecated
 		mPartialBinaryData.insert(mPartialBinaryData.end(), data.begin(), data.end());
-		mPartialBinaryData.resize(mMaxMessageSize);
+		mPartialBinaryData.resize(std::min(mPartialBinaryData.size(), mMaxMessageSize));
 		break;
 
 	case PPID_BINARY:
@@ -968,7 +968,7 @@ void SctpTransport::processData(binary &&data, uint16_t sid, PayloadId ppid) {
 			recv(make_message(std::move(data), Message::Binary, sid));
 		} else {
 			mPartialBinaryData.insert(mPartialBinaryData.end(), data.begin(), data.end());
-			mPartialBinaryData.resize(mMaxMessageSize);
+			mPartialBinaryData.resize(std::min(mPartialBinaryData.size(), mMaxMessageSize));
 			mBytesReceived += mPartialBinaryData.size();
 			auto message = make_message(std::move(mPartialBinaryData), Message::Binary, sid);
 			mPartialBinaryData.clear();
