@@ -45,6 +45,8 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 
 	shared_ptr<IceTransport> initIceTransport();
 	shared_ptr<DtlsTransport> initDtlsTransport();
+	shared_ptr<DtlsTransport> initDtlsTransport(std::try_to_lock_t);
+	shared_ptr<DtlsTransport> initDtlsTransport(std::unique_lock<std::mutex> lock);
 	shared_ptr<SctpTransport> initSctpTransport();
 	shared_ptr<IceTransport> getIceTransport() const;
 	shared_ptr<DtlsTransport> getDtlsTransport() const;

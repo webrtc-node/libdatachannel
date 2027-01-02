@@ -194,8 +194,11 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 						    break;
 					    case IceTransport::State::Connected:
 						    changeIceState(IceState::Connected);
+						    // The ICE agent is locked here. Another thread that starts the
+						    // transport can need the agent to send through a relay, so never
+						    // wait for it.
 						    if (remoteDescription())
-							    initDtlsTransport();
+							    initDtlsTransport(std::try_to_lock);
 						    break;
 					    case IceTransport::State::Completed:
 						    changeIceState(IceState::Completed);
@@ -278,8 +281,17 @@ shared_ptr<IceTransport> PeerConnection::initIceTransport() {
 }
 
 shared_ptr<DtlsTransport> PeerConnection::initDtlsTransport() {
+	return initDtlsTransport(std::unique_lock(mDtlsTransportInitMutex));
+}
+
+// Returns null if another thread is starting the transport
+shared_ptr<DtlsTransport> PeerConnection::initDtlsTransport(std::try_to_lock_t) {
+	std::unique_lock lock(mDtlsTransportInitMutex, std::try_to_lock);
+	return lock ? initDtlsTransport(std::move(lock)) : nullptr;
+}
+
+shared_ptr<DtlsTransport> PeerConnection::initDtlsTransport(std::unique_lock<std::mutex>) {
 	try {
-		std::lock_guard lock(mDtlsTransportInitMutex);
 		if (auto transport = std::atomic_load(&mDtlsTransport))
 			return transport;
 
