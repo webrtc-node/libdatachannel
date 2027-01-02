@@ -11,6 +11,8 @@
 
 #include "common.hpp"
 
+#include <chrono>
+
 // Disable warnings before including plog
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
@@ -42,6 +44,10 @@ const size_t DEFAULT_LOCAL_MAX_MESSAGE_SIZE = 256 * 1024; // Default local max m
 const size_t DEFAULT_REMOTE_MAX_MESSAGE_SIZE = 65536;     // Remote max message size if not in SDP
 
 const size_t DEFAULT_WS_MAX_MESSAGE_SIZE = 256 * 1024;   // Default max message size for WebSockets
+
+// A remote peer that had a channel resets its stream within this time of the local reset
+const auto STREAM_RESET_ANSWER_TIME = std::chrono::seconds(1);
+const size_t MAX_HELD_MESSAGES_SIZE = 1024 * 1024; // Max messages that wait for that reset
 
 const size_t MAX_RETIRED_ICE_AGENTS = 3; // Max agents kept to receive late data after ICE restarts
 

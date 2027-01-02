@@ -1074,8 +1074,12 @@ void SctpTransport::processNotification(const union sctp_notification *notify, s
 		}
 
 		// Messages for a stream that is being reset have to wait, and hold up the queue
-		if (flags & SCTP_STREAM_RESET_OUTGOING_SSN)
+		if (flags & SCTP_STREAM_RESET_OUTGOING_SSN) {
+			if (onResetDone)
+				for (int i = 0; i < count; ++i)
+					onResetDone(reset_event.strreset_stream_list[i]);
 			flush();
+		}
 		break;
 	}
 

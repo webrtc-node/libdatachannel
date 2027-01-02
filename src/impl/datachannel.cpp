@@ -105,7 +105,7 @@ void DataChannel::close() {
 		const auto stream = mSctpTransport.expired() ? nullopt : mStream;
 		lock.unlock();
 		if (auto pc = stream ? mPeerConnection.lock() : nullptr)
-			pc->noteDataChannelReset(*stream, weak_from_this());
+			pc->noteDataChannelReset(*stream, weak_from_this(), mHeard);
 	}
 
 	shared_ptr<SctpTransport> transport;
@@ -249,6 +249,7 @@ void DataChannel::incoming(message_ptr message) {
 	if (!message || mIsClosed)
 		return;
 
+	mHeard = true;
 	switch (message->type) {
 	case Message::Control: {
 		if (message->size() == 0)

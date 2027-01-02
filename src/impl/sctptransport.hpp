@@ -47,6 +47,9 @@ public:
 
 	void onBufferedAmount(amount_callback callback);
 
+	// Called when the remote peer has processed the reset of a stream, set it before start()
+	std::function<void(uint16_t stream)> onResetDone;
+
 	void start() override;
 	void stop() override;
 	bool send(message_ptr message) override; // false if buffered

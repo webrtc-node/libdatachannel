@@ -433,6 +433,8 @@ shared_ptr<SctpTransport> PeerConnection::initSctpTransport() {
 				    });
 		    });
 
+		transport->onResetDone = weak_bind(&PeerConnection::noteDataChannelResetDone, this, _1);
+
 		return emplaceTransport(this, &mSctpTransport, std::move(transport));
 
 	} catch (const std::exception &e) {
@@ -576,6 +578,7 @@ bool PeerConnection::checkFingerprint(const std::string &fingerprint) {
 
 void PeerConnection::forwardMessage(message_ptr message) {
 	if (!message) {
+		releaseAllHeldMessages();
 		remoteCloseDataChannels();
 		return;
 	}
@@ -629,8 +632,7 @@ void PeerConnection::forwardMessage(message_ptr message) {
 		// Incoming stream is reset, unregister it. The channel can have been replaced since it was
 		// looked up above.
 		channel = removeDataChannel(stream);
-	} else if (isStreamReplaced(stream)) {
-		PLOG_DEBUG << "Ignored message on stream " << stream << ", it was sent to a closed DataChannel";
+	} else if (isStreamClosing(stream) && holdMessage(stream, message)) {
 		return;
 	}
 
@@ -832,8 +834,11 @@ shared_ptr<DataChannel> PeerConnection::emplaceDataChannel(string label, DataCha
 		if (!inserted) {
 			// The entry of a closed channel stays until the remote peer resets the stream
 			StreamEntry &entry = it->second;
-			if (auto previous = entry.channel.lock(); !previous || previous->isClosed())
-				entry = StreamEntry{channel, false, entry.replaced + (entry.resetSent ? 1 : 0)};
+			if (auto previous = entry.channel.lock(); !previous || previous->isClosed()) {
+				entry.channel = channel;
+				if (std::exchange(entry.resetSent, false))
+					++entry.replaced;
+			}
 		}
 
 	} else {
@@ -873,32 +878,153 @@ shared_ptr<DataChannel> PeerConnection::removeDataChannel(uint16_t stream) {
 		return nullptr;
 
 	// The remote peer answers the close of an earlier channel on this stream
-	if (it->second.replaced > 0) {
-		--it->second.replaced;
+	StreamEntry &entry = it->second;
+	if (entry.replaced > 0) {
+		if (entry.releasing) {
+			entry.held.push_back(make_message(0, Message::Reset, stream));
+			return nullptr;
+		}
+		--entry.replaced;
+		entry.heard = false;
+		entry.discardHeld();
 		return nullptr;
 	}
 
-	auto channel = it->second.channel.lock();
+	auto channel = entry.channel.lock();
 	mDataChannels.erase(it);
 	return channel;
 }
 
-void PeerConnection::noteDataChannelReset(uint16_t stream, const weak_ptr<DataChannel> &channel) {
+void PeerConnection::noteDataChannelReset(uint16_t stream, const weak_ptr<DataChannel> &channel,
+                                          bool heard) {
 	std::unique_lock lock(mDataChannelsMutex);
 	auto it = mDataChannels.find(stream);
 	if (it == mDataChannels.end())
 		return; // the remote peer closed first
 
 	// The channel can be in its destructor, so compare the owners
-	const auto &current = it->second.channel;
-	if (!current.owner_before(channel) && !channel.owner_before(current))
-		it->second.resetSent = true;
+	StreamEntry &entry = it->second;
+	if (entry.channel.owner_before(channel) || channel.owner_before(entry.channel))
+		return;
+
+	entry.resetSent = true;
+	entry.answerBy = std::chrono::steady_clock::time_point::max();
+	if (entry.replaced == 0) {
+		entry.heard = heard;
+	} else if (!entry.held.empty()) {
+		// The remote peer has a channel, so it answers
+		entry.heard = true;
+		entry.discardHeld();
+	}
 }
 
-bool PeerConnection::isStreamReplaced(uint16_t stream) const {
+void PeerConnection::noteDataChannelResetDone(uint16_t stream) {
+	std::unique_lock lock(mDataChannelsMutex);
+	auto it = mDataChannels.find(stream);
+	if (it == mDataChannels.end())
+		return;
+
+	// The remote peer resets the stream as soon as it reads that this side did
+	StreamEntry &entry = it->second;
+	entry.answerBy = std::chrono::steady_clock::now() + STREAM_RESET_ANSWER_TIME;
+	if (!entry.held.empty())
+		ThreadPool::Instance().schedule(
+		    entry.answerBy, weak_bind(&PeerConnection::releaseHeldMessages, this, stream, false));
+}
+
+bool PeerConnection::isStreamClosing(uint16_t stream) const {
 	std::shared_lock lock(mDataChannelsMutex); // read-only
 	auto it = mDataChannels.find(stream);
-	return it != mDataChannels.end() && it->second.replaced > 0;
+	return it != mDataChannels.end() && (it->second.resetSent || it->second.replaced > 0);
+}
+
+// Returns true if the message is not for the current channel, or not yet
+bool PeerConnection::holdMessage(uint16_t stream, message_ptr &message) {
+	std::unique_lock lock(mDataChannelsMutex);
+	auto it = mDataChannels.find(stream);
+	if (it == mDataChannels.end())
+		return false;
+
+	StreamEntry &entry = it->second;
+	if (entry.replaced == 0 || entry.heard) {
+		entry.heard = true;
+		PLOG_DEBUG << "Ignored message on stream " << stream << ", it was sent to a closed DataChannel";
+		return true;
+	}
+
+	const auto now = std::chrono::steady_clock::now();
+	if (entry.held.empty() && !entry.releasing && now >= entry.answerBy) {
+		entry.replaced = 0;
+		return false;
+	}
+
+	const bool wasWaiting = !entry.held.empty() || entry.releasing;
+	const bool wasFull = entry.heldSize > MAX_HELD_MESSAGES_SIZE;
+	entry.heldSize += message->size() + sizeof(Message);
+	entry.held.push_back(std::move(message));
+	const bool full = !wasFull && entry.heldSize > MAX_HELD_MESSAGES_SIZE;
+	if (full)
+		entry.answerBy = now;
+	if (full || (!wasWaiting && entry.answerBy != std::chrono::steady_clock::time_point::max()))
+		ThreadPool::Instance().schedule(
+		    entry.answerBy, weak_bind(&PeerConnection::releaseHeldMessages, this, stream, false));
+	return true;
+}
+
+// The remote peer never had the earlier channel, so the messages are for the current one
+void PeerConnection::releaseHeldMessages(uint16_t stream, bool force) {
+	bool first = true;
+	while (true) {
+		std::unique_lock lock(mDataChannelsMutex);
+		auto it = mDataChannels.find(stream);
+		if (it == mDataChannels.end())
+			return;
+
+		StreamEntry &entry = it->second;
+		if (std::exchange(first, false) &&
+		    (entry.releasing ||
+		     (!force && std::chrono::steady_clock::now() < entry.answerBy)))
+			return;
+
+		if (entry.held.empty()) {
+			if (entry.releasing)
+				entry.replaced = 0;
+			entry.releasing = false;
+			return;
+		}
+
+		entry.releasing = true;
+		entry.heldSize = 0;
+		auto messages = std::exchange(entry.held, {});
+		auto channel = entry.channel.lock();
+		const bool closed = messages.back()->type == Message::Reset;
+		if (closed)
+			mDataChannels.erase(it);
+		lock.unlock();
+
+		if (channel)
+			for (auto &message : messages)
+				channel->incoming(std::move(message));
+		if (closed)
+			return;
+	}
+}
+
+void PeerConnection::releaseAllHeldMessages() {
+	std::vector<uint16_t> streams;
+	{
+		std::shared_lock lock(mDataChannelsMutex); // read-only
+		for (const auto &[stream, entry] : mDataChannels)
+			if (!entry.held.empty())
+				streams.push_back(stream);
+	}
+	for (const uint16_t stream : streams)
+		releaseHeldMessages(stream, true);
+}
+
+void PeerConnection::StreamEntry::discardHeld() {
+	held.clear();
+	heldSize = 0;
 }
 
 uint16_t PeerConnection::maxDataChannelStream() const {

@@ -70,8 +70,12 @@ struct PeerConnection : std::enable_shared_from_this<PeerConnection> {
 	shared_ptr<DataChannel> emplaceDataChannel(string label, DataChannelInit init);
 	std::pair<shared_ptr<DataChannel>, bool> findDataChannel(uint16_t stream);
 	shared_ptr<DataChannel> removeDataChannel(uint16_t stream);
-	void noteDataChannelReset(uint16_t stream, const weak_ptr<DataChannel> &channel);
-	bool isStreamReplaced(uint16_t stream) const;
+	void noteDataChannelReset(uint16_t stream, const weak_ptr<DataChannel> &channel, bool heard);
+	void noteDataChannelResetDone(uint16_t stream);
+	bool isStreamClosing(uint16_t stream) const;
+	bool holdMessage(uint16_t stream, message_ptr &message);
+	void releaseHeldMessages(uint16_t stream, bool force = false);
+	void releaseAllHeldMessages();
 	uint16_t maxDataChannelStream() const;
 	void assignDataChannels(const shared_ptr<IceTransport> &iceTransport);
 	void iterateDataChannels(std::function<void(shared_ptr<DataChannel> channel)> func);
@@ -178,6 +182,15 @@ private:
 		weak_ptr<DataChannel> channel;
 		bool resetSent = false;  // the channel closed before the remote peer did
 		unsigned int replaced = 0; // closed earlier channels that the remote peer still has to close
+		// The remote peer does not answer if it never had the earlier channel. Until a message shows
+		// that it had it, messages are held: a reset means that they were for the earlier channel.
+		bool heard = false;
+		bool releasing = false;
+		size_t heldSize = 0;
+		std::vector<message_ptr> held = {};
+		std::chrono::steady_clock::time_point answerBy = std::chrono::steady_clock::time_point::max();
+
+		void discardHeld();
 	};
 
 	std::unordered_map<uint16_t, StreamEntry> mDataChannels; // by stream ID
